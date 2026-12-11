@@ -172,20 +172,6 @@ if (Test-Path $deathNoteSoundPath) {
     Add-Log "AVISO: 'Death_note.wav' nao encontrado para Easter Egg." -Type "Warning"
 }
 
-# V101: Som Fuleiro (Easter Egg)
-$fuleiroSoundPath = "$PSScriptRoot\fuleiro_sound.wav" # <-- FORNECER .WAV
-$fuleiroSoundPlayer = $null
-if (Test-Path $fuleiroSoundPath) {
-    try {
-        $fuleiroSoundPlayer = New-Object System.Media.SoundPlayer $fuleiroSoundPath
-        $fuleiroSoundPlayer.Load()
-    } catch {
-        Add-Log "ERRO ao carregar 'fuleiro_sound.wav': $($_.Exception.Message)" -Type "Error"
-        $fuleiroSoundPlayer = $null
-    }
-} else {
-    Add-Log "AVISO: 'fuleiro_sound.wav' nao encontrado para Easter Egg." -Type "Warning"
-}
 
 # Imagem Death Note (Easter Egg)
 $deathNoteImagePath = "$PSScriptRoot\death_note.png" # <-- FORNECER .PNG
@@ -232,7 +218,6 @@ if (Test-Path $specialOpeningImagePath) {
 
 
 # --- ### Variaveis Globais / Script Level ### ---
-$script:creditClicks = 0 # Contador para Easter Egg dos Créditos
 $script:isClosing = $false # Flag para controlar animação de fecho
 $script:currentTheme = 'dark' # V90: Controlar tema atual
 $script:playSpecialOpening = (Get-Random -Minimum 1 -Maximum 101) -eq 1 # V100: 1 em 100 de chance
@@ -2026,31 +2011,10 @@ if (Test-Path $robotPath) {
 } else { Add-Log "Imagem 'robo.png' nao encontrada." -Type "Warning" }
 # V111: Créditos ficam à esquerda, na mesma linha dos botões Sair/Reiniciar
 
-# --- Creditos (com Easter Egg V101: Som + Shake) ---
+# --- Creditos ---
 $labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(20, $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 30); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V111"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
-$labelCredit.Cursor = [System.Windows.Forms.Cursors]::Hand # Cursor de mão
 $labelCredit.Visible = $false;
-
-# --- V106: LÓGICA DE CLIQUE COM PlaySync() ---
-$labelCredit.Add_Click({
-    $script:creditClicks++
-    if ($script:creditClicks -ge 5) {
-        Add-Log "Easter Egg: Fuleiro ativado!" -Type "Info"
-        if ($fuleiroSoundPlayer) {
-            try { $fuleiroSoundPlayer.PlaySync() } catch { Play-ClickSound } # Usa PlaySync()
-        } else { Play-ClickSound }
-        
-        Shake-Window -targetForm $form
-        
-        # O MessageBox.Show() pausa o script
-        [System.Windows.Forms.MessageBox]::Show("AHHHHHHH FULEIRO!!!","Easter Egg!",[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information)
-        
-        $script:creditClicks = 0 # Reseta
-        
-        Resume-BackgroundMusic # <-- V105: Reinicia a música APÓS MessageBox fechar
-    }
-})
-# --- FIM V106 ---
+# V111: Easter egg "Fuleiro" (5 cliques nos créditos) removido
 
 $form.Controls.Add($labelCredit) # Adiciona ANTES do evento Shown
 

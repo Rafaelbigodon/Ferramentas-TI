@@ -26,7 +26,6 @@ $Arquivos = @(
     "theme_switch_sound.wav",
     "robo_sound.wav",
     "Death_note.wav",
-    "fuleiro_sound.wav",
     "death_note.png",
     "special_opening_sound.wav",
     "special_opening_image.png"
@@ -34,9 +33,7 @@ $Arquivos = @(
 
 Write-Host ""
 Write-Host "  IDEIA INFORMATICA - Ferramentas" -ForegroundColor Cyan
-Write-Host "  Baixando arquivos..." -ForegroundColor Gray
-
-# 3. Baixar tudo para a pasta temporaria
+# 3. Baixar tudo para a pasta temporaria (mostra so a porcentagem, sem nomes de arquivo)
 $Falhas = @()
 $n = 0
 foreach ($Arquivo in $Arquivos) {
@@ -44,12 +41,12 @@ foreach ($Arquivo in $Arquivos) {
     $Destino = Join-Path $TempFolder $Arquivo
     try {
         Invoke-WebRequest -Uri "$BaseUrl/$Arquivo" -OutFile $Destino -UseBasicParsing -ErrorAction Stop
-        Write-Host ("  [{0,2}/{1}] {2}" -f $n, $Arquivos.Count, $Arquivo) -ForegroundColor DarkGray
     } catch {
         $Falhas += $Arquivo
-        Write-Host ("  [{0,2}/{1}] {2} - FALHOU" -f $n, $Arquivos.Count, $Arquivo) -ForegroundColor Yellow
     }
+    Write-Host ("`r  Baixando... {0,3}%" -f [int]($n * 100 / $Arquivos.Count)) -NoNewline -ForegroundColor Gray
 }
+Write-Host ""
 
 # Sem o script principal nao ha o que abrir
 if (-not (Test-Path (Join-Path $TempFolder "Ferramentas.ps1"))) {
@@ -58,7 +55,7 @@ if (-not (Test-Path (Join-Path $TempFolder "Ferramentas.ps1"))) {
     return
 }
 if ($Falhas.Count -gt 0) {
-    Write-Host "  Aviso: $($Falhas.Count) arquivo(s) de imagem/som nao baixaram; a ferramenta abre mesmo assim." -ForegroundColor Yellow
+    Write-Host "  Aviso: alguns arquivos de imagem/som nao baixaram; a ferramenta abre mesmo assim." -ForegroundColor Yellow
 }
 
 # 4. Ir para a pasta e executar a ferramenta
