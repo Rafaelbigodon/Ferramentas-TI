@@ -1,4 +1,4 @@
-# #############################################################################
+﻿# #############################################################################
 # # FERRAMENTA DE SISTEMA UNIFICADA (IDEIA INFORMATICA)
 # # Versao Grafica (PowerShell + WinForms) - V110 (Log Visível + Ajuste Altura)
 # #############################################################################
@@ -6,8 +6,29 @@
 # --- 1. Verificacao de Administrador ---
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $MyInvocation.MyCommand.Path
-    Start-Process powershell -ArgumentList $arguments -Verb RunAs -WindowStyle Normal
+    Start-Process powershell -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden # V111: abre sem a janela preta
     exit
+}
+
+# --- V111: Controle da janela do console (a ferramenta já tem log próprio) ---
+try {
+    Add-Type -Namespace IdeiaInfo -Name JanelaConsole -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+'@ -ErrorAction Stop
+    $script:consoleHwnd = [IdeiaInfo.JanelaConsole]::GetConsoleWindow()
+} catch { $script:consoleHwnd = [IntPtr]::Zero }
+$script:consoleEscondido = $false
+function Hide-ConsoleWindow {
+    if ($script:consoleHwnd -ne [IntPtr]::Zero -and [IdeiaInfo.JanelaConsole]::IsWindowVisible($script:consoleHwnd)) {
+        [void][IdeiaInfo.JanelaConsole]::ShowWindow($script:consoleHwnd, 0) # 0 = esconder
+        $script:consoleEscondido = $true
+    }
+}
+function Restore-ConsoleWindow {
+    # Só mostra de volta se fomos nós que escondemos (ex.: técnico rodou num PowerShell já como admin)
+    if ($script:consoleEscondido) { [void][IdeiaInfo.JanelaConsole]::ShowWindow($script:consoleHwnd, 5) } # 5 = mostrar
 }
 
 # --- 2. Carregar as bibliotecas graficas (WinForms) ---
@@ -208,19 +229,6 @@ if (Test-Path $specialOpeningImagePath) {
     Add-Log "Imagem 'special_opening_image.png' não encontrada para Easter Egg." -Type "Warning"
 }
 
-# ### V103: Imagens do Botão de Mudo ###
-$muteImagePath = "$PSScriptRoot\icon_mute.png" # <-- FORNECER .PNG
-$muteImage = $null
-if (Test-Path $muteImagePath) {
-    try { $muteImage = [System.Drawing.Image]::FromFile($muteImagePath) } catch { Add-Log "ERRO ao carregar 'icon_mute.png'" -Type "Error" }
-} else { Add-Log "AVISO: 'icon_mute.png' nao encontrado." -Type "Warning" }
-
-$unmuteImagePath = "$PSScriptRoot\icon_unmute.png" # <-- FORNECER .PNG
-$unmuteImage = $null
-if (Test-Path $unmuteImagePath) {
-    try { $unmuteImage = [System.Drawing.Image]::FromFile($unmuteImagePath) } catch { Add-Log "ERRO ao carregar 'icon_unmute.png'" -Type "Error" }
-} else { Add-Log "AVISO: 'icon_unmute.png' nao encontrado." -Type "Warning" }
-# ### FIM V103 ###
 
 
 # --- ### Variaveis Globais / Script Level ### ---
@@ -919,6 +927,374 @@ function Start-InstallWin11 {
 
 
 # #############################################################################
+# # V111: EXECUTOR DE TAREFAS EM SEGUNDO PLANO
+# # Roda a tarefa num processo separado (Start-Job) e manda as mensagens para o
+# # log da janela, sem travar a ferramenta. Dentro da tarefa, escreva linhas
+# # começando com "OK|", "AVISO|" ou "ERRO|" para colorir o log.
+# #############################################################################
+$script:tarefasAtivas = New-Object System.Collections.ArrayList
+$script:timerTarefas = New-Object System.Windows.Forms.Timer
+$script:timerTarefas.Interval = 700
+$script:timerTarefas.Add_Tick({
+    foreach ($t in @($script:tarefasAtivas)) {
+        $saida = @(Receive-Job -Job $t.Job -ErrorAction SilentlyContinue 2>&1)
+        foreach ($item in $saida) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { Add-Log "$($t.Nome): $($item.Exception.Message)" -Type "Error"; continue }
+            $linha = "$item".Trim()
+            if (-not $linha) { continue }
+            if ($linha -match '^(OK|AVISO|ERRO)\|(.*)$') {
+                $tipo = @{ 'OK' = 'Success'; 'AVISO' = 'Warning'; 'ERRO' = 'Error' }[$Matches[1]]
+                Add-Log $Matches[2] -Type $tipo
+            } else { Add-Log $linha }
+        }
+        if ($t.Job.State -in @('Completed', 'Failed', 'Stopped')) {
+            if ($t.Job.State -eq 'Failed') { Add-Log "$($t.Nome): falhou." -Type "Error" }
+            else { Add-Log "$($t.Nome): concluído." -Type "Success" }
+            Remove-Job -Job $t.Job -Force -ErrorAction SilentlyContinue
+            if ($t.Botao -ne $null) { $t.Botao.Enabled = $true }
+            [void]$script:tarefasAtivas.Remove($t)
+        }
+    }
+    if ($script:tarefasAtivas.Count -eq 0) { $script:timerTarefas.Stop() }
+})
+
+function Start-TarefaFundo {
+    param(
+        [string]$Nome,
+        [scriptblock]$Script,
+        [System.Windows.Forms.Button]$Botao = $null,
+        [object[]]$Argumentos = @()
+    )
+    if (@($script:tarefasAtivas | Where-Object { $_.Nome -eq $Nome }).Count -gt 0) {
+        Add-Log "$Nome já está em andamento." -Type "Warning"; return
+    }
+    Add-Log "$Nome`: iniciado (a janela continua livre)." -Type "Info"
+    $job = Start-Job -Name $Nome -ScriptBlock $Script -ArgumentList $Argumentos
+    if ($Botao -ne $null) { $Botao.Enabled = $false }
+    [void]$script:tarefasAtivas.Add([pscustomobject]@{ Nome = $Nome; Job = $job; Botao = $Botao })
+    $script:timerTarefas.Start()
+}
+
+function Confirm-Acao {
+    param([string]$Texto, [string]$Titulo = "Confirmar")
+    $r = [System.Windows.Forms.MessageBox]::Show($Texto, $Titulo, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+    return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Informações do PC e saúde (discos, bateria)
+# #############################################################################
+function Get-InfoPCTexto {
+    $sb = New-Object System.Text.StringBuilder
+    function L([string]$t = "") { [void]$sb.AppendLine($t) }
+    function GB($b) { if ($b) { "{0:N0} GB" -f ($b / 1GB) } else { "?" } }
+
+    L "INFORMAÇÕES DO PC - $env:COMPUTERNAME  ($(Get-Date -Format 'dd/MM/yyyy HH:mm'))"
+    L ("=" * 60)
+
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem
+        $bios = Get-CimInstance Win32_BIOS
+        $placa = Get-CimInstance Win32_BaseBoard
+        L "COMPUTADOR"
+        $fabModelo = "$($cs.Manufacturer) $($cs.Model)"
+        if ($fabModelo -match 'System manufacturer|System Product Name|To be filled|Default string') { $fabModelo = "Genérico (PC montado - veja a placa-mãe)" }
+        L "  Fabricante/Modelo : $fabModelo"
+        L "  Placa-mãe         : $($placa.Manufacturer) $($placa.Product)"
+        L "  Serial (BIOS)     : $($bios.SerialNumber)"
+        L "  BIOS              : $($bios.SMBIOSBIOSVersion) ($(if ($bios.ReleaseDate) { $bios.ReleaseDate.ToString('dd/MM/yyyy') }))"
+        $fw = try { if (Confirm-SecureBootUEFI -ErrorAction Stop) { "UEFI (Secure Boot ligado)" } else { "UEFI (Secure Boot desligado)" } } catch { if ($env:firmware_type) { $env:firmware_type } else { "Legacy/BIOS" } }
+        L "  Firmware          : $fw"
+        L
+    } catch { L "  (erro ao ler dados do computador)"; L }
+
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem
+        $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        L "WINDOWS"
+        L "  Versão            : $($os.Caption) $($reg.DisplayVersion) (build $($os.BuildNumber).$($reg.UBR)) $($os.OSArchitecture)"
+        L "  Instalado em      : $($os.InstallDate.ToString('dd/MM/yyyy'))"
+        $up = (Get-Date) - $os.LastBootUpTime
+        L "  Ligado há         : $($up.Days)d $($up.Hours)h $($up.Minutes)min"
+        L
+    } catch {}
+
+    try {
+        $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+        L "PROCESSADOR"
+        L "  $($cpu.Name.Trim())"
+        L "  $($cpu.NumberOfCores) núcleos / $($cpu.NumberOfLogicalProcessors) threads"
+        L
+    } catch {}
+
+    try {
+        $mods = @(Get-CimInstance Win32_PhysicalMemory)
+        $tot = ($mods | Measure-Object Capacity -Sum).Sum
+        L "MEMÓRIA RAM  - total $(GB $tot)"
+        foreach ($m in $mods) {
+            L ("  {0,-12} {1,6}  {2} MHz  {3} {4}" -f $m.DeviceLocator, (GB $m.Capacity), $m.ConfiguredClockSpeed, "$($m.Manufacturer)".Trim(), "$($m.PartNumber)".Trim())
+        }
+        L
+    } catch {}
+
+    try {
+        L "VÍDEO"
+        foreach ($v in Get-CimInstance Win32_VideoController) { L "  $($v.Name)  (driver $($v.DriverVersion))" }
+        L
+    } catch {}
+
+    L "DISCOS E SAÚDE"
+    try {
+        $falha = @{}
+        try { Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop | ForEach-Object { $falha[$_.InstanceName] = $_.PredictFailure } } catch {}
+        foreach ($d in Get-PhysicalDisk | Sort-Object DeviceId) {
+            $tipo = if ($d.MediaType -eq 'SSD') { 'SSD' } elseif ($d.MediaType -eq 'HDD') { 'HD' } else { "$($d.MediaType)" }
+            $saude = switch ("$($d.HealthStatus)") { 'Healthy' { 'Saudável' } 'Warning' { 'ATENÇÃO' } 'Unhealthy' { 'COM DEFEITO' } default { "$($d.HealthStatus)" } }
+            L ("  Disco {0}: {1}  [{2}, {3}, {4}]  Saúde: {5}" -f $d.DeviceId, $d.FriendlyName, $tipo, $d.BusType, (GB $d.Size), $saude)
+            try {
+                $r = $d | Get-StorageReliabilityCounter -ErrorAction Stop
+                $extra = @()
+                if ($r.Temperature) { $extra += "Temp $($r.Temperature)°C" }
+                if ($r.Wear -ne $null) { $extra += "Desgaste $($r.Wear)%" }
+                if ($r.PowerOnHours) { $extra += "Ligado $($r.PowerOnHours) h" }
+                if ($r.ReadErrorsTotal) { $extra += "Erros de leitura $($r.ReadErrorsTotal)" }
+                if ($extra.Count) { L "           $($extra -join '  |  ')" }
+            } catch {}
+        }
+        if ($falha.Values -contains $true) { L "  !!! SMART: algum disco está avisando que vai falhar. Faça backup !!!" }
+        elseif ($falha.Count -gt 0) { L "  SMART: nenhum aviso de falha." }
+    } catch { L "  (não foi possível ler os discos)" }
+    try {
+        foreach ($v in Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3") {
+            L ("  Unidade {0}  {1} livres de {2}" -f $v.DeviceID, (GB $v.FreeSpace), (GB $v.Size))
+        }
+    } catch {}
+    L
+
+    try {
+        $bat = Get-CimInstance Win32_Battery -ErrorAction Stop
+        if ($bat) {
+            L "BATERIA"
+            L "  Carga atual       : $($bat.EstimatedChargeRemaining)%"
+            try {
+                $proj = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
+                $atual = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
+                if ($proj -gt 0 -and $atual -gt 0) {
+                    L ("  Saúde            : {0:N0}%  (carga máxima {1} mWh de {2} mWh de fábrica)" -f ($atual * 100 / $proj), $atual, $proj)
+                }
+            } catch {}
+            L
+        }
+    } catch {}
+
+    try {
+        L "REDE"
+        foreach ($n in Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true") {
+            $ip = ($n.IPAddress | Where-Object { $_ -match '^\d+\.' }) -join ', '
+            L "  $($n.Description)"
+            L "      IP $ip   MAC $($n.MACAddress)   Gateway $(($n.DefaultIPGateway) -join ', ')"
+        }
+    } catch {}
+
+    return $sb.ToString()
+}
+
+function Show-InfoPC {
+    Add-Log "Coletando informações do PC..." -Type "Info"
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try { $texto = Get-InfoPCTexto } finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Informações do PC - $env:COMPUTERNAME"
+    $dlg.ClientSize = New-Object System.Drawing.Size(760, 560)
+    $dlg.StartPosition = "CenterParent"
+    $dlg.BackColor = $form.BackColor; $dlg.ForeColor = $form.ForeColor
+    $dlg.MinimizeBox = $false
+
+    $txt = New-Object System.Windows.Forms.TextBox
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Both"; $txt.WordWrap = $false
+    $txt.Font = New-Object System.Drawing.Font("Consolas", 9.5)
+    $txt.Location = New-Object System.Drawing.Point(12, 12)
+    $txt.Size = New-Object System.Drawing.Size(736, 494)
+    $txt.Anchor = "Top, Bottom, Left, Right"
+    $txt.BackColor = $script:logBox.BackColor; $txt.ForeColor = $script:logBox.ForeColor
+    $txt.Text = $texto -replace "`r?`n", "`r`n"
+    $dlg.Controls.Add($txt)
+
+    $btnCopiar = New-Object System.Windows.Forms.Button
+    $btnCopiar.Text = "Copiar tudo"; $btnCopiar.Size = New-Object System.Drawing.Size(120, 32)
+    $btnCopiar.Location = New-Object System.Drawing.Point(488, 516); $btnCopiar.Anchor = "Bottom, Right"
+    $btnCopiar.FlatStyle = "Flat"; $btnCopiar.BackColor = $accentColor; $btnCopiar.ForeColor = [System.Drawing.Color]::White
+    $btnCopiar.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($txt.Text); Add-Log "Informações do PC copiadas." -Type "Success" })
+    $dlg.Controls.Add($btnCopiar)
+
+    $btnFechar = New-Object System.Windows.Forms.Button
+    $btnFechar.Text = "Fechar"; $btnFechar.Size = New-Object System.Drawing.Size(120, 32)
+    $btnFechar.Location = New-Object System.Drawing.Point(628, 516); $btnFechar.Anchor = "Bottom, Right"
+    $btnFechar.FlatStyle = "Flat"
+    $btnFechar.Add_Click({ $dlg.Close() })
+    $dlg.Controls.Add($btnFechar)
+
+    Add-Log "Informações do PC prontas." -Type "Success"
+    if ($texto -match 'SMART: algum disco|COM DEFEITO|ATENÇÃO') { Add-Log "ATENÇÃO: algum disco está com problema de saúde!" -Type "Error" }
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Relatório de bateria (notebook)
+# #############################################################################
+function Start-RelatorioBateria {
+    if (-not (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)) {
+        Add-Log "Este PC não tem bateria (não é notebook)." -Type "Warning"; return
+    }
+    $arquivo = Join-Path ([Environment]::GetFolderPath('Desktop')) "Relatorio_Bateria_$env:COMPUTERNAME.html"
+    Add-Log "Gerando relatório de bateria..." -Type "Info"
+    & powercfg.exe /batteryreport /output "$arquivo" | Out-Null
+    if (Test-Path $arquivo) {
+        Add-Log "Relatório salvo na Área de Trabalho. Abrindo..." -Type "Success"
+        Start-Process $arquivo
+    } else { Add-Log "Não foi possível gerar o relatório de bateria." -Type "Error" }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Testar rede
+# #############################################################################
+function Start-TestarRede {
+    Start-TarefaFundo -Nome "Teste de rede" -Botao $buttonTestarRede -Script {
+        $cfg = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" | Where-Object { $_.DefaultIPGateway } | Select-Object -First 1
+        if (-not $cfg) { "ERRO|Nenhuma placa de rede com gateway. Cabo/Wi-Fi conectado?"; return }
+        $ip = $cfg.IPAddress | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1
+        $gw = $cfg.DefaultIPGateway | Select-Object -First 1
+        "Placa: $($cfg.Description)"
+        "IP $ip  |  Gateway $gw  |  DNS $(($cfg.DNSServerSearchOrder) -join ', ')"
+        if ($ip -like '169.254.*') { "ERRO|IP 169.254.x.x: o PC não recebeu IP do roteador (DHCP)." }
+        if (Test-Connection -ComputerName $gw -Count 2 -Quiet) { "OK|Roteador ($gw) responde." } else { "ERRO|Roteador ($gw) NÃO responde." }
+        if (Test-Connection -ComputerName 8.8.8.8 -Count 2 -Quiet) { "OK|Internet (8.8.8.8) responde." } else { "ERRO|Sem resposta da internet (8.8.8.8)." }
+        try { $null = [System.Net.Dns]::GetHostAddresses('www.google.com'); "OK|DNS funcionando (google.com resolvido)." } catch { "ERRO|DNS não resolve nomes. Tente 'Reparar Rede'." }
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $null = Invoke-WebRequest -Uri 'https://www.google.com' -UseBasicParsing -TimeoutSec 10
+            "OK|Navegação HTTPS ok ($($sw.ElapsedMilliseconds) ms)."
+        } catch { "ERRO|Não abriu site HTTPS: $($_.Exception.Message)" }
+    }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Reparar rede (DNS, Winsock, IP)
+# #############################################################################
+function Start-RepararRede {
+    if (-not (Confirm-Acao "Vai limpar o DNS, renovar o IP e resetar Winsock e TCP/IP.`nA rede cai por alguns segundos e é recomendado reiniciar depois.`n`nContinuar?" "Reparar Rede")) { return }
+    Start-TarefaFundo -Nome "Reparo de rede" -Botao $buttonRepararRede -Script {
+        ipconfig /flushdns | Out-Null;          if ($LASTEXITCODE -eq 0) { "OK|Cache de DNS limpo." } else { "AVISO|Falha ao limpar DNS." }
+        ipconfig /release | Out-Null;           "Liberando IP..."
+        ipconfig /renew | Out-Null;             if ($LASTEXITCODE -eq 0) { "OK|IP renovado." } else { "AVISO|Não conseguiu renovar o IP (verifique o cabo/Wi-Fi)." }
+        netsh winsock reset | Out-Null;         if ($LASTEXITCODE -eq 0) { "OK|Winsock resetado." } else { "AVISO|Falha ao resetar Winsock." }
+        netsh int ip reset | Out-Null;          if ($LASTEXITCODE -eq 0) { "OK|TCP/IP resetado." } else { "AVISO|Falha ao resetar TCP/IP." }
+        "AVISO|Reinicie o computador para concluir o reparo de rede."
+    }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Reparar Windows (DISM + SFC)
+# #############################################################################
+function Start-RepararWindows {
+    if (-not (Confirm-Acao "Vai rodar DISM (RestoreHealth) e depois SFC /scannow.`nLeva de 15 a 40 minutos e precisa de internet para o DISM.`nVocê pode continuar usando a ferramenta enquanto isso.`n`nContinuar?" "Reparar Windows")) { return }
+    Start-TarefaFundo -Nome "Reparo do Windows" -Botao $buttonRepararWindows -Script {
+        $tmp = Join-Path $env:TEMP "ideia_reparo"; New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        "Etapa 1/2: DISM RestoreHealth (pode parecer parado em 20% ou 60%, é normal)..."
+        cmd /c "dism /Online /Cleanup-Image /RestoreHealth > `"$tmp\dism.txt`" 2>&1"
+        $codDism = $LASTEXITCODE
+        if ($codDism -eq 0) { "OK|DISM: imagem do Windows reparada/íntegra." } else { "ERRO|DISM terminou com erro (código $codDism). Veja C:\Windows\Logs\DISM\dism.log" }
+
+        "Etapa 2/2: SFC /scannow (verificando arquivos do sistema)..."
+        cmd /c "sfc /scannow > `"$tmp\sfc.txt`" 2>&1"
+        $linhas = @(Get-Content "$tmp\sfc.txt" -Encoding Unicode -ErrorAction SilentlyContinue | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ -and $_ -notmatch '\d+\s*%' })
+        $resumo = ($linhas | Select-Object -Last 3) -join ' '
+        if ($resumo -match 'n.o encontrou|did not find') { "OK|SFC: nenhum problema encontrado." }
+        elseif ($resumo -match 'reparou|successfully repaired') { "OK|SFC: arquivos corrompidos foram reparados. Reinicie o PC." }
+        elseif ($resumo -match 'n.o p.de|unable to fix') { "ERRO|SFC achou arquivos que não conseguiu reparar. Veja C:\Windows\Logs\CBS\CBS.log" }
+        elseif ($resumo) { "SFC: $resumo" }
+        else { "AVISO|SFC terminou (código $LASTEXITCODE)." }
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Limpar arquivos temporários
+# #############################################################################
+function Start-LimparTemporarios {
+    if (-not (Confirm-Acao "Vai apagar os arquivos temporários do usuário e do Windows`n(%TEMP%, C:\Windows\Temp e cache de miniaturas).`nArquivos em uso são pulados.`n`nContinuar?" "Limpar Temporários")) { return }
+    Start-TarefaFundo -Nome "Limpeza de temporários" -Botao $buttonLimparTemp -Script {
+        $pastas = @($env:TEMP, "$env:SystemRoot\Temp")
+        function Tamanho($p) { (Get-ChildItem $p -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+        $total = 0
+        foreach ($p in $pastas) {
+            if (-not (Test-Path $p)) { continue }
+            $antes = Tamanho $p
+            # Não apaga a pasta da própria ferramenta (ela roda de dentro do %TEMP%)
+            Get-ChildItem $p -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike 'IdeiaInformatica*' } |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            $liberado = [math]::Max(0, $antes - (Tamanho $p))
+            $total += $liberado
+            "Limpo: $p ({0:N0} MB)" -f ($liberado / 1MB)
+        }
+        $thumb = "$env:LOCALAPPDATA\Microsoft\Windows\Explorer"
+        Get-ChildItem $thumb -Filter "thumbcache_*.db" -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        "OK|Espaço liberado: {0:N0} MB" -f ($total / 1MB)
+    }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Resetar Windows Update
+# #############################################################################
+function Start-ResetWindowsUpdate {
+    if (-not (Confirm-Acao "Vai parar os serviços do Windows Update, renomear as pastas`nSoftwareDistribution e catroot2 (cache) e iniciar os serviços de novo.`nUse quando o Windows Update trava ou dá erro.`n`nContinuar?" "Resetar Windows Update")) { return }
+    Start-TarefaFundo -Nome "Reset do Windows Update" -Botao $buttonResetWU -Script {
+        $servicos = @('wuauserv', 'bits', 'cryptsvc', 'msiserver')
+        foreach ($s in $servicos) { Stop-Service -Name $s -Force -ErrorAction SilentlyContinue }
+        "Serviços parados."
+        foreach ($pasta in @("$env:SystemRoot\SoftwareDistribution", "$env:SystemRoot\System32\catroot2")) {
+            $velha = "$pasta.old"
+            if (Test-Path $velha) { Remove-Item $velha -Recurse -Force -ErrorAction SilentlyContinue }
+            try { Rename-Item $pasta $velha -ErrorAction Stop; "OK|Renomeado: $pasta" } catch { "AVISO|Não deu para renomear $pasta ($($_.Exception.Message))" }
+        }
+        foreach ($s in $servicos) { Start-Service -Name $s -ErrorAction SilentlyContinue }
+        "OK|Serviços iniciados de novo. Rode o Windows Update outra vez."
+    }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Backup de drivers
+# #############################################################################
+function Start-BackupDrivers {
+    param([string]$PastaBase) # Opcional: sem ela, pergunta onde salvar
+    if (-not $PastaBase) {
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = "Escolha onde salvar o backup dos drivers (de preferência um pendrive ou outro disco):"
+        $dlg.SelectedPath = [Environment]::GetFolderPath('Desktop')
+        if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Backup de drivers cancelado." -Type "Info"; return }
+        $PastaBase = $dlg.SelectedPath
+    }
+    $destino = Join-Path $PastaBase ("Drivers_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+    Start-TarefaFundo -Nome "Backup de drivers" -Botao $buttonBackupDrivers -Argumentos @($destino) -Script {
+        param($destino)
+        New-Item -ItemType Directory -Path $destino -Force | Out-Null
+        "Exportando drivers para $destino ..."
+        pnputil /export-driver * "$destino" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            "AVISO|pnputil falhou, tentando pelo DISM..."
+            try { Export-WindowsDriver -Online -Destination $destino -ErrorAction Stop | Out-Null } catch { "ERRO|Falha ao exportar: $($_.Exception.Message)"; return }
+        }
+        $qtd = @(Get-ChildItem $destino -Directory -ErrorAction SilentlyContinue).Count
+        $mb = (Get-ChildItem $destino -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB
+        "OK|$qtd drivers exportados ({0:N0} MB) em $destino" -f $mb
+        "Para reinstalar depois: Gerenciador de Dispositivos > Atualizar driver > Procurar nesta pasta (marque 'incluir subpastas')."
+    }
+}
+
+# #############################################################################
 # # (EASTER EGG - Titulo Shift+Click) ACAO: Mostrar Uptime (V90)
 # #############################################################################
 function Show-Uptime {
@@ -1012,6 +1388,15 @@ function Play-ClosingAnimationAndClose {
     # V103: Parametro $playDefaultSound removido
 
     if ($script:isClosing -eq $true) { return }
+
+    # V111: Avisa se ainda tem tarefa rodando em segundo plano
+    if ($script:tarefasAtivas -ne $null -and $script:tarefasAtivas.Count -gt 0) {
+        $nomes = ($script:tarefasAtivas | ForEach-Object { $_.Nome }) -join ", "
+        $r = [System.Windows.Forms.MessageBox]::Show("Ainda está em andamento: $nomes.`nSe fechar agora, a tarefa é interrompida.`n`nFechar mesmo assim?", "Tarefas em andamento", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        if ($r -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+        foreach ($t in @($script:tarefasAtivas)) { Stop-Job -Job $t.Job -ErrorAction SilentlyContinue; Remove-Job -Job $t.Job -Force -ErrorAction SilentlyContinue }
+        $script:tarefasAtivas.Clear()
+    }
     $script:isClosing = $true
     Add-Log "Fechando a aplicação..." -Type "Info"
 
@@ -1056,33 +1441,40 @@ function Play-ClosingAnimationAndClose {
 # #############################################################################
 
 # --- Definicao das Cores do Tema Escuro ---
-$darkBackColor = [System.Drawing.Color]::FromArgb(255, 32, 32, 32)
-$darkForeColor = [System.Drawing.Color]::FromArgb(255, 240, 240, 240)
-$darkButtonBackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 60)
+$darkBackColor = [System.Drawing.Color]::FromArgb(255, 28, 30, 36)
+$darkForeColor = [System.Drawing.Color]::FromArgb(255, 235, 238, 243)
+$darkButtonBackColor = [System.Drawing.Color]::FromArgb(255, 44, 48, 58)
 $darkButtonForeColor = $darkForeColor
-$darkButtonBorderColor = [System.Drawing.Color]::FromArgb(255, 100, 100, 100)
-$darkButtonMouseOverColor = [System.Drawing.Color]::FromArgb(255, 80, 80, 80)
-$darkButtonMouseDownColor = [System.Drawing.Color]::FromArgb(255, 100, 100, 100)
+$darkButtonBorderColor = [System.Drawing.Color]::FromArgb(255, 64, 70, 84)
+$darkButtonMouseOverColor = [System.Drawing.Color]::FromArgb(255, 0, 92, 158)
+$darkButtonMouseDownColor = [System.Drawing.Color]::FromArgb(255, 0, 70, 125)
 # V109: Cores do Log Escuro
-$darkLogBackColor = [System.Drawing.Color]::FromArgb(255, 25, 25, 25)
-$darkLogForeColor = [System.Drawing.Color]::FromArgb(255, 220, 220, 220)
+$darkLogBackColor = [System.Drawing.Color]::FromArgb(255, 18, 20, 24)
+$darkLogForeColor = [System.Drawing.Color]::FromArgb(255, 210, 214, 220)
 
 # --- Definicao das Cores do Tema Claro (V90) ---
-$lightBackColor = [System.Drawing.Color]::FromArgb(255, 240, 240, 240)
-$lightForeColor = [System.Drawing.Color]::FromArgb(255, 20, 20, 20)
-$lightButtonBackColor = [System.Drawing.Color]::FromArgb(255, 225, 225, 225)
+$lightBackColor = [System.Drawing.Color]::FromArgb(255, 243, 245, 248)
+$lightForeColor = [System.Drawing.Color]::FromArgb(255, 25, 28, 34)
+$lightButtonBackColor = [System.Drawing.Color]::FromArgb(255, 255, 255, 255)
 $lightButtonForeColor = $lightForeColor
-$lightButtonBorderColor = [System.Drawing.Color]::FromArgb(255, 173, 173, 173)
-$lightButtonMouseOverColor = [System.Drawing.Color]::FromArgb(255, 200, 200, 200)
-$lightButtonMouseDownColor = [System.Drawing.Color]::FromArgb(255, 180, 180, 180)
+$lightButtonBorderColor = [System.Drawing.Color]::FromArgb(255, 200, 206, 214)
+$lightButtonMouseOverColor = [System.Drawing.Color]::FromArgb(255, 210, 230, 248)
+$lightButtonMouseDownColor = [System.Drawing.Color]::FromArgb(255, 180, 212, 240)
 # V109: Cores do Log Claro
 $lightLogBackColor = [System.Drawing.Color]::FromArgb(255, 255, 255, 255)
 $lightLogForeColor = [System.Drawing.Color]::FromArgb(255, 10, 10, 10)
 
+# --- V111: Cor de destaque (cabeçalho e títulos das seções) ---
+$accentColor = [System.Drawing.Color]::FromArgb(255, 0, 120, 212)
+$accentTextDark = [System.Drawing.Color]::FromArgb(255, 90, 170, 255)   # títulos no tema escuro
+$accentTextLight = [System.Drawing.Color]::FromArgb(255, 0, 95, 170)    # títulos no tema claro
+$warnTextDark = [System.Drawing.Color]::FromArgb(255, 255, 170, 80)     # botões de risco (escuro)
+$warnTextLight = [System.Drawing.Color]::FromArgb(255, 190, 90, 0)      # botões de risco (claro)
+
 # --- Configuracao Base do Formulario ---
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Ferramentas IDEIA INFORMATICA"
-$form.Size = New-Object System.Drawing.Size(420, 730) # V110: Altura aumentada
+$form.Text = "Ferramentas IDEIA INFORMÁTICA - V111"
+$form.ClientSize = New-Object System.Drawing.Size(940, 700) # V111: Janela larga com log na lateral (altura ajustada no layout)
 $form.StartPosition = "CenterScreen"
 $form.TopMost = $false
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedSingle
@@ -1095,7 +1487,10 @@ $form.BackgroundImageLayout = [System.Windows.Forms.ImageLayout]::None
 # --- Fonte Padrao ---
 $defaultFontFamily = "Segoe UI"; if (-not ([System.Drawing.FontFamily]::Families | Where-Object {$_.Name -eq $defaultFontFamily})) { $defaultFontFamily = "Arial" }
 $defaultFont = New-Object System.Drawing.Font($defaultFontFamily, 9)
-$buttonFont = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+$buttonFont = New-Object System.Drawing.Font($defaultFontFamily, 9.5, [System.Drawing.FontStyle]::Bold)
+$headerTitleFont = New-Object System.Drawing.Font($defaultFontFamily, 15, [System.Drawing.FontStyle]::Bold) # V111
+$headerInfoFont = New-Object System.Drawing.Font($defaultFontFamily, 9) # V111
+$sectionFont = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold) # V111
 $titleFont = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
 $creditFont = New-Object System.Drawing.Font($defaultFontFamily, 8, [System.Drawing.FontStyle]::Italic)
 $logFont = New-Object System.Drawing.Font("Consolas", 8) # V109: Fonte para o Log
@@ -1106,9 +1501,58 @@ $ToolTip = New-Object System.Windows.Forms.ToolTip
 # --- Lista para guardar controlos para animacao/esconder ---
 $ControlsToAnimate = [System.Collections.Generic.List[System.Windows.Forms.Control]]::new()
 
+# --- ### V111: CABEÇALHO COM DADOS DO PC ### ---
+function Get-PcResumo {
+    $linha1 = @("PC: $env:COMPUTERNAME"); $linha2 = @()
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $modelo = ("$($cs.Manufacturer) $($cs.Model)" -replace '\s+', ' ').Trim()
+        # PC montado: o fabricante vem genérico, então mostra a placa-mãe
+        if ($modelo -match 'System manufacturer|System Product Name|To be filled|Default string') {
+            $placa = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
+            $modelo = if ($placa) { ("Placa $($placa.Manufacturer) $($placa.Product)" -replace '\s+', ' ').Trim() } else { "" }
+        }
+        if ($modelo) { $linha1 += $modelo }
+        $ramGB = [math]::Round($cs.TotalPhysicalMemory / 1GB)
+    } catch {}
+    try {
+        $serial = (Get-CimInstance Win32_BIOS -ErrorAction Stop).SerialNumber
+        if ($serial -and $serial.Trim() -notmatch '^(Default string|To be filled.*|System Serial Number|0+)?$') { $linha1 += "S/N $($serial.Trim())" }
+    } catch {}
+    try {
+        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $versao = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion
+        $linha2 += (($os.Caption -replace '^Microsoft ', '') + " $versao").Trim()
+    } catch {}
+    try {
+        $ip = Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=true" -ErrorAction Stop |
+            Where-Object { $_.DefaultIPGateway } | ForEach-Object { $_.IPAddress | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' } } | Select-Object -First 1
+        $linha2 += $(if ($ip) { "IP $ip" } else { "Sem rede" })
+    } catch {}
+    if ($ramGB) { $linha2 += "RAM $ramGB GB" }
+    return ($linha1 -join "   •   ") + "`n" + ($linha2 -join "   •   ")
+}
+
+$header = New-Object System.Windows.Forms.Panel
+$header.Location = New-Object System.Drawing.Point(0, 0)
+$header.Size = New-Object System.Drawing.Size($form.ClientSize.Width, 84)
+$header.BackColor = $accentColor
+$header.Visible = $false
+$form.Controls.Add($header)
+$ControlsToAnimate.Add($header)
+
+$labelPcInfo = New-Object System.Windows.Forms.Label
+$labelPcInfo.Location = New-Object System.Drawing.Point(20, 44)
+$labelPcInfo.Size = New-Object System.Drawing.Size(560, 36)
+$labelPcInfo.Font = $headerInfoFont
+$labelPcInfo.ForeColor = [System.Drawing.Color]::FromArgb(255, 225, 238, 252)
+$labelPcInfo.BackColor = $accentColor
+$labelPcInfo.Text = Get-PcResumo
+$header.Controls.Add($labelPcInfo)
+
 # --- Titulo (com Easter Eggs Uptime e Shake V91) ---
-$label = New-Object System.Windows.Forms.Label; $label.Location = New-Object System.Drawing.Point(20, 20); $label.Size = New-Object System.Drawing.Size(300, 30); # V107: Largura ajustada
-$label.Text = "Selecione a ferramenta que deseja executar:"; $label.Font = $titleFont; $label.ForeColor = $darkForeColor; $label.BackColor = $darkBackColor
+$label = New-Object System.Windows.Forms.Label; $label.Location = New-Object System.Drawing.Point(18, 10); $label.Size = New-Object System.Drawing.Size(450, 32); # V111: Agora é o título do cabeçalho
+$label.Text = "IDEIA INFORMÁTICA  ·  Ferramentas"; $label.Font = $headerTitleFont; $label.ForeColor = [System.Drawing.Color]::White; $label.BackColor = $accentColor
 $label.Visible = $false
 $label.Cursor = [System.Windows.Forms.Cursors]::Hand # Indica clicável
 $label.Add_Click({
@@ -1120,46 +1564,10 @@ $label.Add_DoubleClick({ # V91: Adiciona DoubleClick para Shake
     Shake-Window -targetForm $form # Passa o formulário
 })
 $ToolTip.SetToolTip($label, "Shift+Click para ver Uptime | Duplo Clique para ...?") # Tooltip (V91)
-$form.Controls.Add($label)
+$header.Controls.Add($label)
 $ControlsToAnimate.Add($label)
 
-# --- ### V103: ICONE DE MUDO (CORRIGIDO) ### ---
-$muteIcon = $null
-if ($unmuteImage -ne $null -and $muteImage -ne $null) {
-    $muteIcon = New-Object System.Windows.Forms.PictureBox
-    $iconSize = 30 # Tamanho padrão
-    # A POSICAO SERA DEFINIDA NO EVENTO SHOWN
-    $muteIcon.Size = New-Object System.Drawing.Size($iconSize, $iconSize)
-    $muteIcon.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
-    $muteIcon.BackColor = $darkBackColor # Cor inicial
-    $muteIcon.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $muteIcon.Visible = $false
-    $muteIcon.Image = $unmuteImage # Começa com som
-    $muteIcon.Add_Click({
-        $script:isMuted = -not $script:isMuted # Inverte o estado
-        
-        if ($backgroundMusicPlayer -eq $null) { return } # Não faz nada se a música não carregou
-        
-        if ($script:isMuted) {
-            # Mutar
-            Add-Log "Música mutada." -Type "Info"
-            try { $backgroundMusicPlayer.Stop() } catch {}
-            $muteIcon.Image = $muteImage
-            $ToolTip.SetToolTip($muteIcon, "Ativar música")
-        } else {
-            # Desmutar
-            Add-Log "Música ativada." -Type "Info"
-            try { $backgroundMusicPlayer.PlayLooping() } catch {}
-            $muteIcon.Image = $unmuteImage
-            $ToolTip.SetToolTip($muteIcon, "Mutar música")
-        }
-    })
-    
-    $ToolTip.SetToolTip($muteIcon, "Mutar música")
-    $form.Controls.Add($muteIcon)
-    $ControlsToAnimate.Add($muteIcon)
-
-} else { Add-Log "AVISO: Ícones de Mudo não carregados. Botão não será criado." -Type "Warning" }
+# --- V111: Ícone de som removido (a música de fundo foi desativada na versão Ultra Lite) ---
 
 
 # --- ### ICONE EASTER EGG (Alternar Tema V97) ### ---
@@ -1171,7 +1579,7 @@ if (Test-Path $matrixIconPath) {
     # A POSICAO SERA DEFINIDA NO EVENTO SHOWN
     $matrixIcon.Size = New-Object System.Drawing.Size($iconSize, $iconSize)
     $matrixIcon.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
-    $matrixIcon.BackColor = $darkBackColor # Cor inicial
+    $matrixIcon.BackColor = $accentColor # Cor inicial
     $matrixIcon.Cursor = [System.Windows.Forms.Cursors]::Hand
     $matrixIcon.Visible = $false
     try {
@@ -1196,7 +1604,7 @@ if (Test-Path $matrixIconPath) {
         # --- FIM V106 ---
         
         $ToolTip.SetToolTip($matrixIcon, "Alternar Tema (Escuro/Claro)")
-        $form.Controls.Add($matrixIcon)
+        $header.Controls.Add($matrixIcon)
         $ControlsToAnimate.Add($matrixIcon)
     } catch {
         Add-Log "ERRO ao carregar 'matrix.png': $($_.Exception.Message)" -Type "Error"
@@ -1250,30 +1658,32 @@ function Set-Theme {
         $logBg = $darkLogBackColor; $logFg = $darkLogForeColor
     }
 
+    $sectionFg = if ($ThemeName -eq 'light') { $accentTextLight } else { $accentTextDark }
+    $warnFg = if ($ThemeName -eq 'light') { $warnTextLight } else { $warnTextDark }
+
     $form.BackColor = $bgColor; $form.ForeColor = $fgColor
-    $label.BackColor = $bgColor; $label.ForeColor = $fgColor
+    # V111: Título e ícones ficam no cabeçalho azul, que não muda com o tema
     $labelCredit.BackColor = $bgColor; $labelCredit.ForeColor = $fgColor
-    
+
     # V109: Atualiza log e logbox
-    if ($labelLog -ne $null) { $labelLog.BackColor = $bgColor; $labelLog.ForeColor = $fgColor }
+    if ($labelLog -ne $null) { $labelLog.BackColor = $bgColor; $labelLog.ForeColor = $sectionFg }
     if ($script:logBox -ne $null) { $script:logBox.BackColor = $logBg; $script:logBox.ForeColor = $logFg }
-    
-    if ($matrixIcon -ne $null) { $matrixIcon.BackColor = $bgColor }
-    if ($muteIcon -ne $null) { $muteIcon.BackColor = $bgColor } # V103: Adicionado
+
     if ($robotImage -ne $null) { $robotImage.BackColor = $bgColor }
 
-    $allButtons = @(
-        $buttonRename, $buttonDesktopIcons, $buttonPower, $buttonFastStartup,
-        $buttonDriverDiag, $buttonPrinter, $buttonSpooler, $buttonNinite,
-        $buttonDownloadOffice, $buttonOfficeShortcuts, $buttonSmb, $buttonNew,
-        $buttonDisableBitLocker, $buttonInstallWin11,
-        $buttonExit, $buttonExitRestart
-    )
+    # V111: Títulos e linhas das seções
+    foreach ($sec in $script:sectionTitles) { $sec.BackColor = $bgColor; $sec.ForeColor = $sectionFg }
+    foreach ($ln in $script:sectionLines) { $ln.BackColor = $btnBorder }
+
+    # V111: Todos os botões das seções (lista montada no layout) + Sair/Reiniciar
+    $allButtons = @($script:todosBotoes) + @($buttonExit, $buttonExitRestart)
 
     foreach ($btn in $allButtons) {
         $currentFont = if ($btn -eq $buttonExit -or $btn -eq $buttonExitRestart) { $defaultFont } else { $buttonFont }
         Style-ButtonWithTheme $btn $btn.Text ($ToolTip.GetToolTip($btn)) $currentFont $btnBg $btnFg $btnBorder $btnHover $btnDown
     }
+    # V111: Botões que mexem em segurança ficam com texto laranja
+    foreach ($btn in @($buttonSmb, $buttonDisableBitLocker)) { if ($btn -ne $null) { $btn.ForeColor = $warnFg } }
     $script:currentTheme = $ThemeName
     $form.Refresh()
 }
@@ -1421,27 +1831,107 @@ Style-ButtonWithTheme $buttonInstallWin11 "14. Instalar Win 11" "Inicia a instal
 $buttonInstallWin11.Add_MouseEnter({ Play-HoverSound }); $buttonInstallWin11.Add_Click({ Play-ClickSound; Start-InstallWin11 }) # V110: .Hide()/.Show() removidos
 $buttonInstallWin11.Visible = $false; $form.Controls.Add($buttonInstallWin11); $ControlsToAnimate.Add($buttonInstallWin11)
 
-# --- ### V109: NOVA ÁREA DE LOG ### ---
+# ######################################
+# # V111: BOTÕES NOVOS (ferramentas de bancada)
+# ######################################
+function New-BotaoFerramenta {
+    param([string]$Texto, [string]$Dica, [scriptblock]$Acao)
+    $b = New-Object System.Windows.Forms.Button
+    Style-ButtonWithTheme $b $Texto $Dica $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
+    $b.Add_MouseEnter({ Play-HoverSound }); $b.Add_Click($Acao)
+    $b.Visible = $false; $form.Controls.Add($b)
+    return $b
+}
+$buttonInfoPC        = New-BotaoFerramenta "Info do PC e Saúde" "Mostra modelo, serial, CPU, RAM, vídeo, saúde dos discos (SMART), bateria e rede. Dá para copiar tudo." { Play-ClickSound; Show-InfoPC }
+$buttonBateria       = New-BotaoFerramenta "Relatório Bateria" "Gera o relatório de bateria do Windows (notebook) na Área de Trabalho e abre no navegador." { Play-ClickSound; Start-RelatorioBateria }
+$buttonRepararWindows = New-BotaoFerramenta "Reparar Windows" "Roda DISM RestoreHealth + SFC /scannow em segundo plano (15 a 40 min)." { Play-ClickSound; Start-RepararWindows }
+$buttonLimparTemp    = New-BotaoFerramenta "Limpar Temporários" "Apaga arquivos temporários do usuário e do Windows e mostra quanto espaço liberou." { Play-ClickSound; Start-LimparTemporarios }
+$buttonResetWU       = New-BotaoFerramenta "Resetar Win Update" "Para os serviços do Windows Update, limpa o cache (SoftwareDistribution/catroot2) e inicia de novo." { Play-ClickSound; Start-ResetWindowsUpdate }
+$buttonTestarRede    = New-BotaoFerramenta "Testar Rede" "Testa IP, roteador, internet, DNS e navegação HTTPS e mostra o resultado no log." { Play-ClickSound; Start-TestarRede }
+$buttonRepararRede   = New-BotaoFerramenta "Reparar Rede" "Limpa DNS, renova IP e reseta Winsock e TCP/IP. Recomenda reiniciar depois." { Play-ClickSound; Start-RepararRede }
+$buttonBackupDrivers = New-BotaoFerramenta "Backup Drivers" "Exporta todos os drivers do PC para uma pasta (pendrive) antes de formatar." { Play-ClickSound; Start-BackupDrivers }
 
-$ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa Y para o Log
+# ######################################
+# # V111: LAYOUT POR CATEGORIAS
+# # Botões em 3 colunas à esquerda, log de atividades na lateral direita.
+# # Para incluir um botão novo, basta colocá-lo na lista da seção certa:
+# # a numeração e a posição são automáticas.
+# ######################################
+$Secoes = @(
+    @{ Titulo = "CONFIGURAÇÃO INICIAL";     Botoes = @($buttonRename, $buttonDesktopIcons, $buttonPower, $buttonFastStartup, $buttonDisableBitLocker) },
+    @{ Titulo = "DIAGNÓSTICO E REPARO";     Botoes = @($buttonInfoPC, $buttonDriverDiag, $buttonBateria, $buttonRepararWindows, $buttonLimparTemp, $buttonResetWU) },
+    @{ Titulo = "IMPRESSORA E REDE";        Botoes = @($buttonPrinter, $buttonSpooler, $buttonSmb, $buttonTestarRede, $buttonRepararRede) },
+    @{ Titulo = "PROGRAMAS E INSTALAÇÃO";   Botoes = @($buttonNinite, $buttonDownloadOffice, $buttonOfficeShortcuts, $buttonNew, $buttonInstallWin11, $buttonBackupDrivers) }
+)
+$LayoutMargin = 20; $LayoutCols = 3; $LayoutGap = 10
+$ButtonHeight = 36; $ButtonWidth = 190
+$AreaBotoesW = $LayoutCols * $ButtonWidth + ($LayoutCols - 1) * $LayoutGap
+$script:sectionTitles = @(); $script:sectionLines = @(); $script:todosBotoes = @()
+
+# Reordena a animação de abertura: cabeçalho, depois cada seção (título + botões)
+$headerItems = @($ControlsToAnimate | Where-Object { $_ -eq $header -or $_ -eq $label -or $_ -eq $matrixIcon })
+$ControlsToAnimate.Clear()
+foreach ($c in $headerItems) { if ($c -ne $null) { $ControlsToAnimate.Add($c) } }
+
+$TopoConteudo = $header.Height + 14
+$ButtonY = $TopoConteudo
+$numeroBotao = 0
+foreach ($secao in $Secoes) {
+    $secTitle = New-Object System.Windows.Forms.Label
+    $secTitle.Location = New-Object System.Drawing.Point($LayoutMargin, $ButtonY)
+    $secTitle.AutoSize = $true
+    $secTitle.Text = $secao.Titulo
+    $secTitle.Font = $sectionFont
+    $secTitle.ForeColor = $accentTextDark; $secTitle.BackColor = $darkBackColor
+    $secTitle.Visible = $false
+    $form.Controls.Add($secTitle); $ControlsToAnimate.Add($secTitle)
+    $script:sectionTitles += $secTitle
+
+    $secLine = New-Object System.Windows.Forms.Label
+    $secLine.Location = New-Object System.Drawing.Point($LayoutMargin, ($ButtonY + 19))
+    $secLine.Size = New-Object System.Drawing.Size($AreaBotoesW, 1)
+    $secLine.BackColor = $darkButtonBorderColor
+    $secLine.Visible = $false
+    $form.Controls.Add($secLine); $ControlsToAnimate.Add($secLine)
+    $script:sectionLines += $secLine
+
+    $ButtonY += 26
+    $i = 0
+    foreach ($btn in $secao.Botoes) {
+        $col = $i % $LayoutCols; $row = [math]::Floor($i / $LayoutCols)
+        $btn.Location = New-Object System.Drawing.Point(($LayoutMargin + $col * ($ButtonWidth + $LayoutGap)), ($ButtonY + $row * ($ButtonHeight + 8)))
+        $btn.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
+        # Numera na ordem em que aparece na tela (troca o número antigo do texto)
+        $numeroBotao++
+        $btn.Text = "$numeroBotao. " + ($btn.Text -replace '^\d+\.\s*', '')
+        $ControlsToAnimate.Add($btn)
+        $script:todosBotoes += $btn
+        $i++
+    }
+    $rows = [math]::Ceiling($secao.Botoes.Count / $LayoutCols)
+    $ButtonY += $rows * ($ButtonHeight + 8) + 8
+}
+$FimBotoesY = $ButtonY - 8
+
+# --- ### ÁREA DE LOG (V111: na lateral direita) ### ---
+$LogX = $LayoutMargin + $AreaBotoesW + 20
+$LogW = $form.ClientSize.Width - $LogX - $LayoutMargin
 
 # --- Titulo do Log ---
 $labelLog = New-Object System.Windows.Forms.Label
-$labelLog.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
-$labelLog.Size = New-Object System.Drawing.Size(200, 20)
-$labelLog.Text = "Log de Atividades:"
-$labelLog.Font = $defaultFont
-$labelLog.ForeColor = $darkForeColor
+$labelLog.Location = New-Object System.Drawing.Point($LogX, $TopoConteudo)
+$labelLog.Size = New-Object System.Drawing.Size($LogW, 20)
+$labelLog.Text = "LOG DE ATIVIDADES"
+$labelLog.Font = $sectionFont
+$labelLog.ForeColor = $accentTextDark   # (cor definida pelo tema)
 $labelLog.BackColor = $darkBackColor
 $labelLog.Visible = $false
 $form.Controls.Add($labelLog)
 
-$ButtonY += 20 # Espaço entre título do log e caixa
-
 # --- Caixa de Log (RichTextBox) ---
 $logBox = New-Object System.Windows.Forms.RichTextBox
-$logBox.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
-$logBox.Size = New-Object System.Drawing.Size(370, 180) # (420 - 20 - 30) = 370
+$logBox.Location = New-Object System.Drawing.Point($LogX, ($TopoConteudo + 26))
+$logBox.Size = New-Object System.Drawing.Size($LogW, ($FimBotoesY - $TopoConteudo - 26))
 $logBox.Font = $logFont
 $logBox.BackColor = $darkLogBackColor # V109: Cor de fundo específica
 $logBox.ForeColor = $darkLogForeColor # V109: Cor de texto específica
@@ -1451,7 +1941,7 @@ $logBox.Visible = $false
 $form.Controls.Add($logBox)
 $script:logBox = $logBox # Armazena na variável global
 
-$ButtonY += 180 + 25 # V110: Espaço aumentado (era 15)
+$ButtonY = $FimBotoesY + 14 # Linha do rodapé (Sair / Reiniciar / créditos)
 
 # --- ### FIM DA ÁREA DE LOG ### ---
 
@@ -1461,7 +1951,7 @@ $ButtonY += 180 + 25 # V110: Espaço aumentado (era 15)
 # ######################################
 
 # --- Botao Sair (Não numerado) ---
-$buttonExit = New-Object System.Windows.Forms.Button; $buttonExit.Location = New-Object System.Drawing.Point(80, $ButtonY); $buttonExit.Size = New-Object System.Drawing.Size(100, 30);
+$buttonExit = New-Object System.Windows.Forms.Button; $buttonExit.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 120), $ButtonY); $buttonExit.Size = New-Object System.Drawing.Size(100, 30);
 Style-ButtonWithTheme $buttonExit "Sair" "Fecha a ferramenta. (Shift+Click para Easter Egg)" $defaultFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
 $buttonExit.Add_MouseEnter({ Play-HoverSound });
 $buttonExit.Add_Click({
@@ -1492,7 +1982,7 @@ $buttonExit.Add_Click({
 $buttonExit.Visible = $false; $form.Controls.Add($buttonExit); $ControlsToAnimate.Add($buttonExit);
 
 # --- Botao Reiniciar (Não numerado) ---
-$buttonExitRestart = New-Object System.Windows.Forms.Button; $buttonExitRestart.Location = New-Object System.Drawing.Point(200, $ButtonY); $buttonExitRestart.Size = New-Object System.Drawing.Size(100, 30);
+$buttonExitRestart = New-Object System.Windows.Forms.Button; $buttonExitRestart.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 230), $ButtonY); $buttonExitRestart.Size = New-Object System.Drawing.Size(100, 30);
 Style-ButtonWithTheme $buttonExitRestart "Reiniciar" "Reinicia o computador." $defaultFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
 $buttonExitRestart.Add_MouseEnter({ Play-HoverSound });
 $buttonExitRestart.Add_Click({
@@ -1513,7 +2003,7 @@ $robotPath = "$PSScriptRoot\robo.png"
 $robotImage = $null
 if (Test-Path $robotPath) {
     $robotImage = New-Object System.Windows.Forms.PictureBox
-    $robotImage.Location = New-Object System.Drawing.Point(310, $buttonExit.Location.Y)
+    $robotImage.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 270), $buttonExit.Location.Y)
     $robotImage.Size = New-Object System.Drawing.Size(30, 30)
     $robotImage.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
     $robotImage.BackColor = $darkBackColor
@@ -1534,10 +2024,10 @@ if (Test-Path $robotPath) {
     $form.Controls.Add($robotImage)
     $ControlsToAnimate.Add($robotImage)
 } else { Add-Log "Imagem 'robo.png' nao encontrada." -Type "Warning" }
-$ButtonY += 30 + 10 # Incrementa Y para os Creditos
+# V111: Créditos ficam à esquerda, na mesma linha dos botões Sair/Reiniciar
 
 # --- Creditos (com Easter Egg V101: Som + Shake) ---
-$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(10, $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(380, 20); $labelCredit.Text = "Criado por: IDEIA INFORMATICA"; $labelCredit.TextAlign = "MiddleCenter"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
+$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(20, $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 30); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V111"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
 $labelCredit.Cursor = [System.Windows.Forms.Cursors]::Hand # Cursor de mão
 $labelCredit.Visible = $false;
 
@@ -1566,6 +2056,8 @@ $form.Controls.Add($labelCredit) # Adiciona ANTES do evento Shown
 
 # --- ### EVENTO 'Shown' PARA ANIMACAO DE ABERTURA ### ---
 $form.Add_Shown({
+    Hide-ConsoleWindow # V111: esconde o console assim que a janela aparece
+
     # V98: Easter Egg de Abertura Rara
     if ($script:playSpecialOpening -eq $true) {
         if ($specialOpeningBGImage -ne $null -and $specialOpeningSoundPlayer -ne $null) {
@@ -1588,21 +2080,13 @@ $form.Add_Shown({
     #    try { $backgroundMusicPlayer.PlayLooping() } catch { Add-Log "Erro ao tocar background_music.wav" -Type "Error" }
     #}
 
-    # V103: Define a posicao dos icones (Mudo e Tema)
+    # V111: Posiciona o ícone de tema no canto direito do cabeçalho
     $iconSize = 30
-    $margin = 15
-    $iconSpacing = 5
-    
+
     if ($matrixIcon -ne $null) {
         try {
-            $matrixIconX = $form.ClientSize.Width - $iconSize - $margin
-            $matrixIcon.Location = New-Object System.Drawing.Point($matrixIconX, $margin)
-            
-            # Posiciona o MuteIcon à esquerda do MatrixIcon
-            if ($muteIcon -ne $null) {
-                $muteIconX = $matrixIconX - $iconSize - $iconSpacing
-                $muteIcon.Location = New-Object System.Drawing.Point($muteIconX, $margin)
-            }
+            $matrixIconX = $header.ClientSize.Width - $iconSize - 18
+            $matrixIcon.Location = New-Object System.Drawing.Point($matrixIconX, 27)
         } catch {
             Add-Log "ERRO ao calcular a posição dos ícones: $($_.Exception.Message)" -Type "Error"
         }
@@ -1639,5 +2123,10 @@ $form.Add_FormClosing({
     Play-ClosingAnimationAndClose # V104: CORRIGIDO (removido '()')
 })
 
+# --- V111: Altura da janela conforme o conteúdo e cores iniciais ---
+$form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($labelCredit.Bottom + 14))
+Set-Theme -ThemeName 'dark'
+
 # --- Mostrar a janela ---
-$form.ShowDialog()
+[void]$form.ShowDialog()
+Restore-ConsoleWindow
