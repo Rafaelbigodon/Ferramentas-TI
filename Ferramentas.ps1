@@ -3,10 +3,27 @@
 # # Versao Grafica (PowerShell + WinForms) - V112 (submenus e ferramentas de bancada)
 # #############################################################################
 
+# --- V112: Registro das etapas da abertura (só metadados) ---
+# Se a ferramenta fechar sozinha, o iniciar.ps1 mostra este registro na tela.
+$script:logInicio = Join-Path $env:TEMP 'IdeiaInformatica\inicio.log'
+function Write-Etapa([string]$Texto) {
+    try {
+        $pasta = Split-Path $script:logInicio
+        if (-not (Test-Path $pasta)) { New-Item -ItemType Directory -Path $pasta -Force | Out-Null }
+        ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $Texto) | Out-File -FilePath $script:logInicio -Append -Encoding utf8
+    } catch {}
+}
+trap { Write-Etapa ("ERRO: {0} (linha {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber); break }
+Write-Etapa ("Inicio | Windows {0} | PowerShell {1} | Modo {2}" -f [Environment]::OSVersion.Version, $PSVersionTable.PSVersion, $ExecutionContext.SessionState.LanguageMode)
+
 # --- 1. Verificacao de Administrador ---
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Etapa "Sem administrador: pedindo elevacao"
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $MyInvocation.MyCommand.Path
-    Start-Process powershell -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden # V111: abre sem a janela preta
+    try {
+        Start-Process powershell -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -ErrorAction Stop # V111: abre sem a janela preta
+        Write-Etapa "Elevacao autorizada"
+    } catch { Write-Etapa "Elevacao recusada" }
     exit
 }
 
@@ -36,6 +53,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
 Import-Module BitsTransfer -ErrorAction SilentlyContinue
+Write-Etapa ("Bibliotecas carregadas | console: {0}" -f $(if ($script:consoleHwnd -ne [IntPtr]::Zero) { 'ok' } else { 'sem controle' }))
 
 # --- V109: Variável Global para o LogBox ---
 $script:logBox = $null
@@ -3286,6 +3304,7 @@ $form.Controls.Add($labelCredit) # Adiciona ANTES do evento Shown
 
 # --- ### EVENTO 'Shown' PARA ANIMACAO DE ABERTURA ### ---
 $form.Add_Shown({
+    Write-Etapa "Janela aberta"
     Hide-ConsoleWindow # V111: esconde o console assim que a janela aparece
 
     # V98: Easter Egg de Abertura Rara
@@ -3358,5 +3377,7 @@ $form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($labe
 Set-Theme -ThemeName 'dark'
 
 # --- Mostrar a janela ---
+Write-Etapa "Janela montada, abrindo"
 [void]$form.ShowDialog()
+Write-Etapa "Janela fechada"
 Restore-ConsoleWindow

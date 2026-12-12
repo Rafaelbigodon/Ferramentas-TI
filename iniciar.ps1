@@ -56,9 +56,45 @@ if (-not (Test-Path (Join-Path $TempFolder "Ferramentas.ps1"))) {
 }
 if ($Falhas.Count -gt 0) {
     Write-Host "  Aviso: alguns arquivos de imagem/som nao baixaram; a ferramenta abre mesmo assim." -ForegroundColor Yellow
+    Write-Host ("  (faltaram: {0})" -f ($Falhas -join ', ')) -ForegroundColor DarkGray
 }
 
 # 4. Ir para a pasta e executar a ferramenta
 Write-Host "  Abrindo a ferramenta..." -ForegroundColor Green
 Set-Location $TempFolder
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $TempFolder "Ferramentas.ps1")
+$CodigoSaida = $LASTEXITCODE
+
+# 5. Se a ferramenta fechou antes da hora, mostrar ate onde ela chegou (para diagnostico)
+$LogInicio = Join-Path $TempFolder "inicio.log"
+if (Test-Path $LogInicio) {
+    $Linhas = @(Get-Content $LogInicio)
+    $Ultima = "$($Linhas[-1])"
+    if ($Ultima -match 'Elevacao recusada') {
+        Write-Host "  Autorizacao negada. Rode de novo e clique em Sim." -ForegroundColor Yellow
+        return
+    }
+    if ($Ultima -match 'Elevacao autorizada') {
+        # A ferramenta reabriu como administrador (escondida): esperar ela avisar que abriu
+        $Abriu = $false
+        for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Milliseconds 500
+            $Linhas = @(Get-Content $LogInicio)
+            if ($Linhas -match 'Janela aberta') { $Abriu = $true; break }
+            if ($Linhas -match 'ERRO:') { break }
+        }
+        if ($Abriu) { return }
+        $Ultima = "$($Linhas[-1])"
+        $CodigoSaida = "desconhecido (processo como administrador)"
+    }
+    if ($Ultima -notmatch 'Janela fechada') {
+        Write-Host ""
+        Write-Host "  A ferramenta fechou antes da hora. Tire uma foto desta tela:" -ForegroundColor Yellow
+        foreach ($Linha in $Linhas) { Write-Host "    $Linha" -ForegroundColor Gray }
+        Write-Host "    Codigo de saida: $CodigoSaida" -ForegroundColor Gray
+    }
+} else {
+    Write-Host ""
+    Write-Host "  A ferramenta nao chegou a iniciar (codigo $CodigoSaida)." -ForegroundColor Yellow
+    Write-Host "  O Windows (Defender ou Controle Inteligente de Aplicativos) pode ter bloqueado o script." -ForegroundColor Yellow
+}
