@@ -48,6 +48,42 @@ function Restore-ConsoleWindow {
     if ($script:consoleEscondido) { [void][IdeiaInfo.JanelaConsole]::ShowWindow($script:consoleHwnd, 5) } # 5 = mostrar
 }
 
+# --- V113: Limpeza ao fechar (apaga a pasta temporária e tira o comando do histórico) ---
+# Roda só na instância que mostrou a janela (a elevada), chamada no fim do script.
+# Dispara um processo separado e escondido que espera ESTA ferramenta fechar e, só então,
+# apaga %TEMP%\IdeiaInformatica e remove do histórico do PowerShell o comando de abertura.
+# (Não dá para a própria ferramenta apagar a pasta de onde está rodando: os arquivos ficam travados.)
+function Start-LimpezaFinal {
+    try {
+        $corpo = @'
+try { Wait-Process -Id $pidAlvo -Timeout 30 -ErrorAction SilentlyContinue } catch {}
+Start-Sleep -Milliseconds 400
+# 1) Tirar o comando de abertura do historico do PowerShell (ConsoleHost_history.txt)
+try {
+    $h = Join-Path $env:APPDATA 'Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
+    if (Test-Path $h) {
+        $linhas = @(Get-Content -LiteralPath $h -Encoding UTF8 -ErrorAction Stop)
+        $limpas = @($linhas | Where-Object { $_ -notmatch 'ideiati' -and $_ -notmatch 'bit\.ly/rafaelbigodon' })
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllLines($h, $limpas, $enc)
+    }
+} catch {}
+# 2) Apagar a pasta temporaria da ferramenta
+try {
+    $pasta = Join-Path $env:TEMP 'IdeiaInformatica'
+    for ($i = 0; $i -lt 12; $i++) {
+        if (-not (Test-Path $pasta)) { break }
+        Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+    }
+} catch {}
+'@
+        $completo = "`$pidAlvo = $PID`r`n" + $corpo
+        $codificado = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($completo))
+        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -WorkingDirectory $env:SystemRoot -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $codificado
+    } catch {}
+}
+
 # --- 2. Carregar as bibliotecas graficas (WinForms) ---
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -3539,3 +3575,4 @@ Write-Etapa "Janela montada, abrindo"
 [void]$form.ShowDialog()
 Write-Etapa "Janela fechada"
 Restore-ConsoleWindow
+Start-LimpezaFinal
