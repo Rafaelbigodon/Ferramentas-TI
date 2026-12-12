@@ -2055,89 +2055,210 @@ namespace IdeiaInfo {
 }
 '@
     }
+    if (-not ('IdeiaInfo.BloqueioWin' -as [type])) {
+        # Gancho de teclado: enquanto a janela do teste estiver na frente, a tecla Windows
+        # não chega ao sistema (não abre o Iniciar); só acende no teste. Fechou, volta ao normal.
+        try {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace IdeiaInfo {
+    public static class BloqueioWin {
+        delegate IntPtr Proc(int n, IntPtr w, IntPtr l);
+        static Proc proc = Callback;
+        static IntPtr hook = IntPtr.Zero;
+        public static IntPtr Janela = IntPtr.Zero;
+        public static int Pendente = 0; // 1 = Win esq. apertada, 2 = solta, 4 = Win dir. apertada, 8 = solta
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Proc p, IntPtr mod, uint tid);
+        [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int n, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+        public static bool Ligar(IntPtr janela) {
+            Janela = janela; Pendente = 0;
+            if (hook == IntPtr.Zero) { hook = SetWindowsHookEx(13, proc, GetModuleHandle(null), 0); }
+            return hook != IntPtr.Zero;
+        }
+        public static void Desligar() {
+            if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+            Janela = IntPtr.Zero;
+        }
+        static IntPtr Callback(int n, IntPtr w, IntPtr l) {
+            if (n >= 0 && Janela != IntPtr.Zero && GetForegroundWindow() == Janela) {
+                int vk = Marshal.ReadInt32(l);
+                if (vk == 0x5B || vk == 0x5C) {
+                    int msg = w.ToInt32();
+                    bool solta = (msg == 0x101 || msg == 0x105);
+                    Pendente |= (vk == 0x5B ? 1 : 4) * (solta ? 2 : 1);
+                    return (IntPtr)1;
+                }
+            }
+            return CallNextHookEx(hook, n, w, l);
+        }
+    }
+}
+'@ -ErrorAction Stop
+        } catch { Add-Log "Teste de teclado: não foi possível bloquear a tecla Windows ($($_.Exception.Message))." -Type "Warning" }
+    }
     $filtro = New-Object IdeiaInfo.FiltroTeclas
+    $temBloqueio = [bool]('IdeiaInfo.BloqueioWin' -as [type])
 
-    $u = 38; $margem = 20; $topo = 70
+    $u = 38; $margem = 20; $topo = 92
     $corFundo = [System.Drawing.Color]::FromArgb(255, 28, 30, 36)
     $corTecla = [System.Drawing.Color]::FromArgb(255, 58, 62, 74)
     $corTestada = [System.Drawing.Color]::FromArgb(255, 60, 170, 90)
     $corApertada = [System.Drawing.Color]::FromArgb(255, 255, 210, 0)
+    $corOpcao = [System.Drawing.Color]::FromArgb(255, 45, 48, 58)
+    $corOpcaoAtiva = [System.Drawing.Color]::FromArgb(255, 0, 120, 215)
 
+    # Monta a lista de segmentos do layout escolhido.
     # Cada segmento: posição (em unidades de tecla) e as teclas: texto, id, largura, altura
-    $segmentos = @(
-        @{ X = 0; Y = 0; T = @(@('Esc', '27'), @('', $null), @('F1', '112'), @('F2', '113'), @('F3', '114'), @('F4', '115'), @('', $null, 0.5), @('F5', '116'), @('F6', '117'), @('F7', '118'), @('F8', '119'), @('', $null, 0.5), @('F9', '120'), @('F10', '121'), @('F11', '122'), @('F12', '123')) },
-        @{ X = 15.5; Y = 0; T = @(@('PrtSc', '44'), @('ScrLk', '145'), @('Pause', '19')) },
-        @{ X = 0; Y = 1.25; T = @(@("'", '192'), @('1', '49'), @('2', '50'), @('3', '51'), @('4', '52'), @('5', '53'), @('6', '54'), @('7', '55'), @('8', '56'), @('9', '57'), @('0', '48'), @('-', '189'), @('=', '187'), @('Backspace', '8', 2)) },
-        @{ X = 15.5; Y = 1.25; T = @(@('Ins', '45'), @('Home', '36'), @('PgUp', '33')) },
-        @{ X = 19; Y = 1.25; T = @(@('Num', '144'), @('/', '111'), @('*', '106'), @('-', '109')) },
-        @{ X = 0; Y = 2.25; T = @(@('Tab', '9', 1.5), @('Q', '81'), @('W', '87'), @('E', '69'), @('R', '82'), @('T', '84'), @('Y', '89'), @('U', '85'), @('I', '73'), @('O', '79'), @('P', '80'), @('´', '219'), @('[', '221'), @('Enter', '13', 1.5, 2)) },
-        @{ X = 15.5; Y = 2.25; T = @(@('Del', '46'), @('End', '35'), @('PgDn', '34')) },
-        @{ X = 19; Y = 2.25; T = @(@('7', '103'), @('8', '104'), @('9', '105'), @('+', '107', 1, 2)) },
-        @{ X = 0; Y = 3.25; T = @(@('Caps', '20', 1.5), @('A', '65'), @('S', '83'), @('D', '68'), @('F', '70'), @('G', '71'), @('H', '72'), @('J', '74'), @('K', '75'), @('L', '76'), @('Ç', '186'), @('~', '222'), @(']', '220')) },
-        @{ X = 19; Y = 3.25; T = @(@('4', '100'), @('5', '101'), @('6', '102')) },
-        @{ X = 0; Y = 4.25; T = @(@('Shift', '160', 1.25), @('\', '226'), @('Z', '90'), @('X', '88'), @('C', '67'), @('V', '86'), @('B', '66'), @('N', '78'), @('M', '77'), @(',', '188'), @('.', '190'), @(';', '191'), @('/', '193'), @('Shift', '161', 1.75)) },
-        @{ X = 16.5; Y = 4.25; T = @(, @([string][char]0x2191, '38')) },
-        @{ X = 19; Y = 4.25; T = @(@('1', '97'), @('2', '98'), @('3', '99'), @('Enter', '13E', 1, 2)) },
-        @{ X = 0; Y = 5.25; T = @(@('Ctrl', '162', 1.5), @('Win', '91', 1.25), @('Alt', '164', 1.25), @('Espaço', '32', 6.25), @('AltGr', '165', 1.25), @('Menu', '93', 1.25), @('Ctrl', '163', 2.25)) },
-        @{ X = 15.5; Y = 5.25; T = @(@([string][char]0x2190, '37'), @([string][char]0x2193, '40'), @([string][char]0x2192, '39')) },
-        @{ X = 19; Y = 5.25; T = @(@('0', '96', 2), @(',', '110')) }
-    )
+    $segmentosDe = {
+        param([string]$Layout, [bool]$ComNumerico)
+        $s = @(
+            @{ X = 0; Y = 0; T = @(@('Esc', '27'), @('', $null), @('F1', '112'), @('F2', '113'), @('F3', '114'), @('F4', '115'), @('', $null, 0.5), @('F5', '116'), @('F6', '117'), @('F7', '118'), @('F8', '119'), @('', $null, 0.5), @('F9', '120'), @('F10', '121'), @('F11', '122'), @('F12', '123')) },
+            @{ X = 15.5; Y = 0; T = @(@('PrtSc', '44'), @('ScrLk', '145'), @('Pause', '19')) },
+            @{ X = 15.5; Y = 1.25; T = @(@('Ins', '45'), @('Home', '36'), @('PgUp', '33')) },
+            @{ X = 15.5; Y = 2.25; T = @(@('Del', '46'), @('End', '35'), @('PgDn', '34')) },
+            @{ X = 16.5; Y = 4.25; T = @(, @([string][char]0x2191, '38')) },
+            @{ X = 15.5; Y = 5.25; T = @(@([string][char]0x2190, '37'), @([string][char]0x2193, '40'), @([string][char]0x2192, '39')) }
+        )
+        if ($Layout -eq 'US') {
+            $s += @(
+                @{ X = 0; Y = 1.25; T = @(@('`', '192'), @('1', '49'), @('2', '50'), @('3', '51'), @('4', '52'), @('5', '53'), @('6', '54'), @('7', '55'), @('8', '56'), @('9', '57'), @('0', '48'), @('-', '189'), @('=', '187'), @('Backspace', '8', 2)) },
+                @{ X = 0; Y = 2.25; T = @(@('Tab', '9', 1.5), @('Q', '81'), @('W', '87'), @('E', '69'), @('R', '82'), @('T', '84'), @('Y', '89'), @('U', '85'), @('I', '73'), @('O', '79'), @('P', '80'), @('[', '219'), @(']', '221'), @('\', '220', 1.5)) },
+                @{ X = 0; Y = 3.25; T = @(@('Caps', '20', 1.75), @('A', '65'), @('S', '83'), @('D', '68'), @('F', '70'), @('G', '71'), @('H', '72'), @('J', '74'), @('K', '75'), @('L', '76'), @(';', '186'), @("'", '222'), @('Enter', '13', 2.25)) },
+                @{ X = 0; Y = 4.25; T = @(@('Shift', '160', 2.25), @('Z', '90'), @('X', '88'), @('C', '67'), @('V', '86'), @('B', '66'), @('N', '78'), @('M', '77'), @(',', '188'), @('.', '190'), @('/', '191'), @('Shift', '161', 2.75)) },
+                @{ X = 0; Y = 5.25; T = @(@('Ctrl', '162', 1.25), @('Win', '91', 1.25), @('Alt', '164', 1.25), @('Espaço', '32', 6.25), @('Alt', '165', 1.25), @('Win', '92', 1.25), @('Menu', '93', 1.25), @('Ctrl', '163', 1.25)) }
+            )
+        } else {
+            $s += @(
+                @{ X = 0; Y = 1.25; T = @(@("'", '192'), @('1', '49'), @('2', '50'), @('3', '51'), @('4', '52'), @('5', '53'), @('6', '54'), @('7', '55'), @('8', '56'), @('9', '57'), @('0', '48'), @('-', '189'), @('=', '187'), @('Backspace', '8', 2)) },
+                @{ X = 0; Y = 2.25; T = @(@('Tab', '9', 1.5), @('Q', '81'), @('W', '87'), @('E', '69'), @('R', '82'), @('T', '84'), @('Y', '89'), @('U', '85'), @('I', '73'), @('O', '79'), @('P', '80'), @('´', '219'), @('[', '221'), @('Enter', '13', 1.5, 2)) },
+                @{ X = 0; Y = 3.25; T = @(@('Caps', '20', 1.5), @('A', '65'), @('S', '83'), @('D', '68'), @('F', '70'), @('G', '71'), @('H', '72'), @('J', '74'), @('K', '75'), @('L', '76'), @('Ç', '186'), @('~', '222'), @(']', '220')) },
+                @{ X = 0; Y = 4.25; T = @(@('Shift', '160', 1.25), @('\', '226'), @('Z', '90'), @('X', '88'), @('C', '67'), @('V', '86'), @('B', '66'), @('N', '78'), @('M', '77'), @(',', '188'), @('.', '190'), @(';', '191'), @('/', '193'), @('Shift', '161', 1.75)) },
+                @{ X = 0; Y = 5.25; T = @(@('Ctrl', '162', 1.5), @('Win', '91', 1.25), @('Alt', '164', 1.25), @('Espaço', '32', 6.25), @('AltGr', '165', 1.25), @('Menu', '93', 1.25), @('Ctrl', '163', 2.25)) }
+            )
+        }
+        if ($ComNumerico) {
+            $sep = if ($Layout -eq 'US') { '.' } else { ',' }
+            $s += @(
+                @{ X = 19; Y = 1.25; T = @(@('Num', '144'), @('/', '111'), @('*', '106'), @('-', '109')) },
+                @{ X = 19; Y = 2.25; T = @(@('7', '103'), @('8', '104'), @('9', '105'), @('+', '107', 1, 2)) },
+                @{ X = 19; Y = 3.25; T = @(@('4', '100'), @('5', '101'), @('6', '102')) },
+                @{ X = 19; Y = 4.25; T = @(@('1', '97'), @('2', '98'), @('3', '99'), @('Enter', '13E', 1, 2)) },
+                @{ X = 19; Y = 5.25; T = @(@('0', '96', 2), @($sep, '110')) }
+            )
+        }
+        return , $s
+    }
 
     $j = New-Object System.Windows.Forms.Form
-    $j.Text = "Teste de Teclado (ABNT2)"
     $j.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $j.MaximizeBox = $false; $j.MinimizeBox = $false; $j.ShowInTaskbar = $false
     $j.StartPosition = "CenterScreen"
     $j.BackColor = $corFundo; $j.ForeColor = [System.Drawing.Color]::White
-    $j.ClientSize = New-Object System.Drawing.Size((23 * $u + 2 * $margem), ($topo + [int](6.25 * $u) + 70))
     $j.KeyPreview = $true
 
     $titulo = New-Object System.Windows.Forms.Label
-    $titulo.Location = New-Object System.Drawing.Point($margem, 14); $titulo.Size = New-Object System.Drawing.Size((23 * $u), 44)
-    $titulo.Font = New-Object System.Drawing.Font($defaultFontFamily, 10)
-    $titulo.Text = "Aperte cada tecla: amarelo = apertada agora, verde = já testada.  Para sair, feche a janela no X.`nFn e teclas de volume/brilho não aparecem aqui (só em 'Última tecla'). AltGr também acende o Ctrl esquerdo (normal)."
+    $titulo.Location = New-Object System.Drawing.Point($margem, 10)
+    $titulo.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.75)
     $j.Controls.Add($titulo)
+
+    # Seletores (Labels, e não Buttons, para não roubar as setas, o Tab e o Enter)
+    $novaOpcao = {
+        param([string]$Texto, [int]$X, [int]$Largura)
+        $o = New-Object System.Windows.Forms.Label
+        $o.Location = New-Object System.Drawing.Point($X, 56); $o.Size = New-Object System.Drawing.Size($Largura, 26)
+        $o.Text = $Texto; $o.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $o.Font = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold)
+        $o.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $o.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $o.ForeColor = [System.Drawing.Color]::White; $o.BackColor = $corOpcao
+        $j.Controls.Add($o)
+        return $o
+    }
+    $optAbnt = & $novaOpcao 'ABNT2' $margem 90
+    $optUs = & $novaOpcao 'Americano' ($margem + 96) 100
+    $optNum = & $novaOpcao 'Com teclado numérico' ($margem + 214) 170
+    $optSem = & $novaOpcao 'Sem teclado numérico' ($margem + 390) 170
 
     $fonteTecla = New-Object System.Drawing.Font($defaultFontFamily, 8.25, [System.Drawing.FontStyle]::Bold)
     $fontePequena = New-Object System.Drawing.Font($defaultFontFamily, 6.75, [System.Drawing.FontStyle]::Bold)
-    $mapa = @{}
-    foreach ($seg in $segmentos) {
-        $x = [double]$seg.X
-        foreach ($k in $seg.T) {
-            $larg = if ($k.Count -ge 3) { [double]$k[2] } else { 1.0 }
-            $alt = if ($k.Count -ge 4) { [double]$k[3] } else { 1.0 }
-            if ($k[1]) {
-                $l = New-Object System.Windows.Forms.Label
-                $l.Location = New-Object System.Drawing.Point([int]($margem + $x * $u), [int]($topo + $seg.Y * $u))
-                $l.Size = New-Object System.Drawing.Size([int]($larg * $u - 4), [int]($alt * $u - 4))
-                $l.Text = $k[0]; $l.Font = if ($larg -le 1 -and $k[0].Length -ge 4) { $fontePequena } else { $fonteTecla }
-                $l.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-                $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White
-                $j.Controls.Add($l)
-                $mapa[$k[1]] = $l
-            }
-            $x += $larg
-        }
-    }
-
-    $yInfo = $topo + [int](6.25 * $u) + 16
     $lblConta = New-Object System.Windows.Forms.Label
-    $lblConta.Location = New-Object System.Drawing.Point($margem, $yInfo); $lblConta.Size = New-Object System.Drawing.Size(260, 24)
+    $lblConta.Size = New-Object System.Drawing.Size(250, 24)
     $lblConta.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
     $lblUltima = New-Object System.Windows.Forms.Label
-    $lblUltima.Location = New-Object System.Drawing.Point(290, $yInfo); $lblUltima.Size = New-Object System.Drawing.Size(420, 24)
     $lblUltima.Font = New-Object System.Drawing.Font($defaultFontFamily, 10)
     $lblUltima.Text = "Última tecla: -"
-    $lblReset = New-Object System.Windows.Forms.Label   # Label (e não Button) para não roubar as setas e o Tab
-    $lblReset.Location = New-Object System.Drawing.Point((23 * $u + $margem - 120), ($yInfo - 4)); $lblReset.Size = New-Object System.Drawing.Size(120, 30)
+    $lblReset = New-Object System.Windows.Forms.Label
+    $lblReset.Size = New-Object System.Drawing.Size(120, 30)
     $lblReset.Text = "Recomeçar"; $lblReset.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
     $lblReset.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $lblReset.Cursor = [System.Windows.Forms.Cursors]::Hand
     $j.Controls.AddRange(@($lblConta, $lblUltima, $lblReset))
 
+    $mapa = @{}
     $testadas = New-Object 'System.Collections.Generic.HashSet[string]'
+    $estadoTec = @{ Layout = 'ABNT2'; Numerico = $true }
     $atualizarConta = { $lblConta.Text = "Testadas: $($testadas.Count) de $($mapa.Count)" }
-    & $atualizarConta
-    $lblReset.Add_Click({ $testadas.Clear(); foreach ($l in $mapa.Values) { $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White }; & $atualizarConta; $lblUltima.Text = "Última tecla: -" })
+
+    # (Re)desenha o teclado no layout escolhido
+    $montar = {
+        $j.SuspendLayout()
+        foreach ($l in @($mapa.Values)) { $j.Controls.Remove($l); $l.Dispose() }
+        $mapa.Clear(); $testadas.Clear()
+        $segs = & $segmentosDe $estadoTec.Layout $estadoTec.Numerico
+        foreach ($seg in $segs) {
+            $x = [double]$seg.X
+            foreach ($k in $seg.T) {
+                $larg = if ($k.Count -ge 3) { [double]$k[2] } else { 1.0 }
+                $alt = if ($k.Count -ge 4) { [double]$k[3] } else { 1.0 }
+                if ($k[1]) {
+                    $l = New-Object System.Windows.Forms.Label
+                    $l.Location = New-Object System.Drawing.Point([int]($margem + $x * $u), [int]($topo + $seg.Y * $u))
+                    $l.Size = New-Object System.Drawing.Size([int]($larg * $u - 4), [int]($alt * $u - 4))
+                    $l.Text = $k[0]; $l.Font = if ($larg -le 1 -and $k[0].Length -ge 4) { $fontePequena } else { $fonteTecla }
+                    $l.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+                    $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White
+                    $j.Controls.Add($l)
+                    $mapa[$k[1]] = $l
+                }
+                $x += $larg
+            }
+        }
+        $unidades = if ($estadoTec.Numerico) { 23 } else { 18.5 }
+        $largura = [int]($unidades * $u)
+        $j.ClientSize = New-Object System.Drawing.Size(($largura + 2 * $margem), ($topo + [int](6.25 * $u) + 62))
+        $nomeLayout = if ($estadoTec.Layout -eq 'US') { 'Americano' } else { 'ABNT2' }
+        $j.Text = "Teste de Teclado ($nomeLayout" + $(if ($estadoTec.Numerico) { ')' } else { ', sem numérico)' })
+        $titulo.Size = New-Object System.Drawing.Size($largura, 42)
+        $avisoWin = if ($temBloqueio) { 'A tecla Windows fica bloqueada só nesta tela.' } else { '' }
+        $avisoAltGr = if ($estadoTec.Layout -eq 'US') { '' } else { ' AltGr também acende o Ctrl esquerdo (normal).' }
+        $titulo.Text = "Aperte cada tecla: amarelo = apertada agora, verde = já testada. $avisoWin`nFn e teclas de volume/brilho não aparecem aqui (só em 'Última tecla').$avisoAltGr"
+        $yInfo = $topo + [int](6.25 * $u) + 14
+        $lblConta.Location = New-Object System.Drawing.Point($margem, $yInfo)
+        $lblUltima.Location = New-Object System.Drawing.Point(($margem + 255), $yInfo)
+        $lblUltima.Size = New-Object System.Drawing.Size(($largura - 255 - 130), 24)
+        $lblReset.Location = New-Object System.Drawing.Point(($margem + $largura - 120), ($yInfo - 4))
+        $optAbnt.BackColor = if ($estadoTec.Layout -ne 'US') { $corOpcaoAtiva } else { $corOpcao }
+        $optUs.BackColor = if ($estadoTec.Layout -eq 'US') { $corOpcaoAtiva } else { $corOpcao }
+        $optNum.BackColor = if ($estadoTec.Numerico) { $corOpcaoAtiva } else { $corOpcao }
+        $optSem.BackColor = if (-not $estadoTec.Numerico) { $corOpcaoAtiva } else { $corOpcao }
+        $lblUltima.Text = "Última tecla: -"
+        & $atualizarConta
+        $j.ResumeLayout()
+        if ($j.Visible) {
+            # Recentraliza depois de mudar de tamanho
+            $tela = [System.Windows.Forms.Screen]::FromControl($j).WorkingArea
+            $j.Location = New-Object System.Drawing.Point(([int]($tela.Left + ($tela.Width - $j.Width) / 2)), $j.Top)
+        }
+    }
+    & $montar
+
+    $optAbnt.Add_Click({ if ($estadoTec.Layout -ne 'ABNT2') { $estadoTec.Layout = 'ABNT2'; & $montar } })
+    $optUs.Add_Click({ if ($estadoTec.Layout -ne 'US') { $estadoTec.Layout = 'US'; & $montar } })
+    $optNum.Add_Click({ if (-not $estadoTec.Numerico) { $estadoTec.Numerico = $true; & $montar } })
+    $optSem.Add_Click({ if ($estadoTec.Numerico) { $estadoTec.Numerico = $false; & $montar } })
+    $lblReset.Add_Click({ foreach ($l in $mapa.Values) { $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White }; $testadas.Clear(); & $atualizarConta; $lblUltima.Text = "Última tecla: -" })
 
     $idTecla = {
         $vk = $filtro.Vk; $ext = $filtro.Estendida
@@ -2154,32 +2275,60 @@ namespace IdeiaInfo {
         }
         return "$vk"
     }
+    $marcar = {
+        param([string]$Id, [bool]$Solta)
+        if ($mapa.ContainsKey($Id)) {
+            if ($Solta) { $mapa[$Id].BackColor = $corTestada } else { $mapa[$Id].BackColor = $corApertada }
+            $mapa[$Id].ForeColor = [System.Drawing.Color]::Black
+            if ($testadas.Add($Id)) { & $atualizarConta }
+        }
+    }
     $j.Add_KeyDown({
         param($s, $e)
         $e.Handled = $true; $e.SuppressKeyPress = $true
-        $id = & $idTecla
         $lblUltima.Text = "Última tecla: $($e.KeyCode) (código $($filtro.Vk))"
-        if ($mapa.ContainsKey($id)) {
-            $mapa[$id].BackColor = $corApertada; $mapa[$id].ForeColor = [System.Drawing.Color]::Black
-            if ($testadas.Add($id)) { & $atualizarConta }
-        }
+        & $marcar (& $idTecla) $false
     })
     $j.Add_KeyUp({
         param($s, $e)
         $e.Handled = $true; $e.SuppressKeyPress = $true
         $id = & $idTecla
         if ($id -eq '44') { $lblUltima.Text = "Última tecla: PrintScreen (código 44)" }  # PrtSc só avisa quando solta
-        if ($mapa.ContainsKey($id)) {
-            $mapa[$id].BackColor = $corTestada; $mapa[$id].ForeColor = [System.Drawing.Color]::Black
-            if ($testadas.Add($id)) { & $atualizarConta }
+        & $marcar $id $true
+    })
+
+    # Tecla Windows: o gancho segura a tecla e avisa por aqui
+    $timerWin = New-Object System.Windows.Forms.Timer
+    $timerWin.Interval = 30
+    $timerWin.Add_Tick({
+        $p = [IdeiaInfo.BloqueioWin]::Pendente
+        if ($p -ne 0) {
+            [IdeiaInfo.BloqueioWin]::Pendente = 0
+            foreach ($par in @(@(1, 2, '91', 'Windows esquerda'), @(4, 8, '92', 'Windows direita'))) {
+                if ($p -band ($par[0] -bor $par[1])) {
+                    $lblUltima.Text = "Última tecla: $($par[3]) (bloqueada)"
+                    & $marcar $par[2] ([bool]($p -band $par[1]))
+                }
+            }
+        }
+    })
+    $j.Add_Shown({
+        if ($temBloqueio) {
+            if ([IdeiaInfo.BloqueioWin]::Ligar($j.Handle)) { $timerWin.Start() }
+            else { Add-Log "Teste de teclado: o Windows não deixou bloquear a tecla Windows." -Type "Warning" }
         }
     })
 
     [System.Windows.Forms.Application]::AddMessageFilter($filtro)
     Add-Log "Teste de teclado aberto."
     try { [void]$j.ShowDialog((Get-JanelaDona)) }
-    finally { [System.Windows.Forms.Application]::RemoveMessageFilter($filtro) }
-    Add-Log "Teste de teclado: $($testadas.Count) de $($mapa.Count) teclas testadas." -Type "Info"
+    finally {
+        [System.Windows.Forms.Application]::RemoveMessageFilter($filtro)
+        $timerWin.Stop(); $timerWin.Dispose()
+        if ($temBloqueio) { [IdeiaInfo.BloqueioWin]::Desligar() }
+    }
+    $nomeLayout = if ($estadoTec.Layout -eq 'US') { 'americano' } else { 'ABNT2' }
+    Add-Log "Teste de teclado ($nomeLayout): $($testadas.Count) de $($mapa.Count) teclas testadas." -Type "Info"
     $j.Dispose()
 }
 
@@ -3304,6 +3453,15 @@ $form.Controls.Add($labelCredit) # Adiciona ANTES do evento Shown
 
 # --- ### EVENTO 'Shown' PARA ANIMACAO DE ABERTURA ### ---
 $form.Add_Shown({
+    # V112: quando a ferramenta se reabre como administrador com -WindowStyle Hidden,
+    # o Windows aplica o "escondido" à primeira janela dela. Força a janela a aparecer.
+    try {
+        if (-not [IdeiaInfo.JanelaConsole]::IsWindowVisible($form.Handle)) {
+            [void][IdeiaInfo.JanelaConsole]::ShowWindow($form.Handle, 5) # 5 = mostrar
+            Write-Etapa "Janela estava invisivel: forcada a aparecer"
+        }
+    } catch {}
+    try { $form.Activate() } catch {}
     Write-Etapa "Janela aberta"
     Hide-ConsoleWindow # V111: esconde o console assim que a janela aparece
 
