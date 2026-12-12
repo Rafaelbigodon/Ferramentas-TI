@@ -1,6 +1,6 @@
 ﻿# #############################################################################
 # # FERRAMENTA DE SISTEMA UNIFICADA (IDEIA INFORMATICA)
-# # Versao Grafica (PowerShell + WinForms) - V110 (Log Visível + Ajuste Altura)
+# # Versao Grafica (PowerShell + WinForms) - V112 (submenus e ferramentas de bancada)
 # #############################################################################
 
 # --- 1. Verificacao de Administrador ---
@@ -936,7 +936,7 @@ $script:timerTarefas.Add_Tick({
             if ($t.Job.State -eq 'Failed') { Add-Log "$($t.Nome): falhou." -Type "Error" }
             else { Add-Log "$($t.Nome): concluído." -Type "Success" }
             Remove-Job -Job $t.Job -Force -ErrorAction SilentlyContinue
-            if ($t.Botao -ne $null) { $t.Botao.Enabled = $true }
+            if ($t.Botao -ne $null -and -not $t.Botao.IsDisposed) { try { $t.Botao.Enabled = $true } catch {} }
             [void]$script:tarefasAtivas.Remove($t)
         }
     }
@@ -1040,7 +1040,11 @@ function Get-InfoPCTexto {
                 $r = $d | Get-StorageReliabilityCounter -ErrorAction Stop
                 $extra = @()
                 if ($r.Temperature) { $extra += "Temp $($r.Temperature)°C" }
-                if ($r.Wear -ne $null) { $extra += "Desgaste $($r.Wear)%" }
+                if ($d.MediaType -ne 'HDD') {
+                    $vs = Get-VidaSmart -Numero ([int]$d.DeviceId)
+                    if ($vs) { $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%)" }
+                    elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($d.BusType)" -eq 'NVMe')) { $extra += "Desgaste $($r.Wear)%" }
+                }
                 if ($r.PowerOnHours) { $extra += "Ligado $($r.PowerOnHours) h" }
                 if ($r.ReadErrorsTotal) { $extra += "Erros de leitura $($r.ReadErrorsTotal)" }
                 if ($extra.Count) { L "           $($extra -join '  |  ')" }
@@ -1259,7 +1263,7 @@ function Start-BackupDrivers {
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
         $dlg.Description = "Escolha onde salvar o backup dos drivers (de preferência um pendrive ou outro disco):"
         $dlg.SelectedPath = [Environment]::GetFolderPath('Desktop')
-        if ($dlg.ShowDialog($form) -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Backup de drivers cancelado." -Type "Info"; return }
+        if ($dlg.ShowDialog((Get-JanelaDona)) -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Backup de drivers cancelado." -Type "Info"; return }
         $PastaBase = $dlg.SelectedPath
     }
     $destino = Join-Path $PastaBase ("Drivers_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
@@ -1277,6 +1281,1259 @@ function Start-BackupDrivers {
         "OK|$qtd drivers exportados ({0:N0} MB) em $destino" -f $mb
         "Para reinstalar depois: Gerenciador de Dispositivos > Atualizar driver > Procurar nesta pasta (marque 'incluir subpastas')."
     }
+}
+
+# #############################################################################
+# # (NOVO V111) ACAO: Desativar Controle Inteligente de Aplicativos (Win 11)
+# # Segurança do Windows > Controle de aplicativos e do navegador >
+# # Controle Inteligente de Aplicativos. Bloqueia Office e instaladores.
+# #############################################################################
+function Start-DesativarControleInteligente {
+    $chave = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+    $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
+    if ($build -lt 22621) {
+        Add-Log "Controle Inteligente de Aplicativos só existe no Windows 11 22H2 ou mais novo. Este PC não tem, nada a fazer." -Type "Warning"
+        return
+    }
+    $estado = (Get-ItemProperty $chave -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+    $nomes = @{ 0 = 'Desativado'; 1 = 'Ativado'; 2 = 'Em avaliação' }
+    if ($estado -eq $null) {
+        Add-Log "Configuração do Controle Inteligente não encontrada neste Windows (normalmente significa que já está desativado)." -Type "Warning"
+        return
+    }
+    if ($estado -eq 0) {
+        Add-Log "Controle Inteligente de Aplicativos já está DESATIVADO." -Type "Success"
+        return
+    }
+    Add-Log "Controle Inteligente de Aplicativos está: $($nomes[[int]$estado])." -Type "Info"
+
+    $msg = "Vai DESATIVAR o Controle Inteligente de Aplicativos (Segurança do Windows).`n`n" +
+           "Resolve bloqueios no Office e em instaladores (ex.: acesso remoto), mas o Windows deixa de bloquear programas desconhecidos.`n`n" +
+           "ATENÇÃO: depois de desativado, o Windows pode não deixar ativar de novo sem reinstalar o sistema.`n`nContinuar?"
+    if (-not (Confirm-Acao $msg "Controle Inteligente de Aplicativos")) { Add-Log "Cancelado." -Type "Info"; return }
+
+    try {
+        Set-ItemProperty -Path $chave -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord -ErrorAction Stop
+        $ciTool = Join-Path $env:SystemRoot 'System32\CiTool.exe'
+        if (Test-Path $ciTool) { & $ciTool --refresh 2>&1 | Out-Null } # aplica a política sem precisar esperar
+        $novo = (Get-ItemProperty $chave -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+        if ($novo -eq 0) {
+            Add-Log "Controle Inteligente de Aplicativos DESATIVADO. Reinicie o PC antes de instalar o Office/programas." -Type "Success"
+        } else {
+            Add-Log "Não confirmou a mudança (valor atual: $novo). Desative manualmente em Segurança do Windows." -Type "Error"
+        }
+    } catch {
+        Add-Log "Erro ao desativar: $($_.Exception.Message)" -Type "Error"
+    }
+}
+
+# #############################################################################
+# # V112: SUBMENUS E JANELAS AUXILIARES
+# # As ferramentas novas ficam em janelas de submenu, para não apertar a tela
+# # principal. O submenu abre por cima dos botões e deixa o log à direita.
+# #############################################################################
+$script:janelaAtiva = $null
+
+function Get-JanelaDona {
+    # Janela que deve ser "dona" das caixas de diálogo (o submenu aberto, se houver)
+    if ($script:janelaAtiva -ne $null -and -not $script:janelaAtiva.IsDisposed -and $script:janelaAtiva.Visible) { return $script:janelaAtiva }
+    return $form
+}
+
+function Get-CoresTema {
+    if ($script:currentTheme -eq 'light') {
+        return @{ Fundo = $lightBackColor; Texto = $lightForeColor; Botao = $lightButtonBackColor; Borda = $lightButtonBorderColor
+                  Hover = $lightButtonMouseOverColor; Down = $lightButtonMouseDownColor; Secao = $accentTextLight; Aviso = $warnTextLight
+                  LogFundo = $lightLogBackColor; LogTexto = $lightLogForeColor }
+    }
+    return @{ Fundo = $darkBackColor; Texto = $darkForeColor; Botao = $darkButtonBackColor; Borda = $darkButtonBorderColor
+              Hover = $darkButtonMouseOverColor; Down = $darkButtonMouseDownColor; Secao = $accentTextDark; Aviso = $warnTextDark
+              LogFundo = $darkLogBackColor; LogTexto = $darkLogForeColor }
+}
+
+function New-JanelaAuxiliar {
+    param([string]$Titulo, [int]$Largura, [int]$Altura)
+    $c = Get-CoresTema
+    $j = New-Object System.Windows.Forms.Form
+    $j.Text = $Titulo
+    $j.ClientSize = New-Object System.Drawing.Size($Largura, $Altura)
+    $j.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $j.MaximizeBox = $false; $j.MinimizeBox = $false; $j.ShowInTaskbar = $false
+    $j.StartPosition = "CenterParent"
+    $j.BackColor = $c.Fundo; $j.ForeColor = $c.Texto; $j.Font = $defaultFont
+    return $j
+}
+
+function New-BotaoJanela {
+    param([string]$Texto, [int]$X, [int]$Y, [int]$Largura = 120, [int]$Altura = 30, [switch]$Destaque)
+    $c = Get-CoresTema
+    $b = New-Object System.Windows.Forms.Button
+    $b.Location = New-Object System.Drawing.Point($X, $Y)
+    $b.Size = New-Object System.Drawing.Size($Largura, $Altura)
+    Style-ButtonWithTheme $b $Texto "" $defaultFont $c.Botao $c.Texto $c.Borda $c.Hover $c.Down
+    if ($Destaque) {
+        $b.BackColor = $accentColor; $b.ForeColor = [System.Drawing.Color]::White
+        $b.FlatAppearance.BorderColor = $accentColor; $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 0, 95, 170)
+    }
+    return $b
+}
+
+function Show-Submenu {
+    param([string]$Titulo, [object[]]$Secoes, [int]$Colunas = 3)
+    $c = Get-CoresTema
+    $larg = 190; $alt = 36; $gap = 10; $margem = 20
+    $areaW = $Colunas * $larg + ($Colunas - 1) * $gap
+
+    $dlg = New-JanelaAuxiliar -Titulo $Titulo -Largura ($areaW + 2 * $margem) -Altura 100
+    $y = 14; $n = 0
+    foreach ($sec in $Secoes) {
+        $t = New-Object System.Windows.Forms.Label
+        $t.Text = $sec.Titulo; $t.Font = $sectionFont; $t.ForeColor = $c.Secao; $t.AutoSize = $true
+        $t.Location = New-Object System.Drawing.Point($margem, $y)
+        $dlg.Controls.Add($t)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Location = New-Object System.Drawing.Point($margem, ($y + 19)); $l.Size = New-Object System.Drawing.Size($areaW, 1); $l.BackColor = $c.Borda
+        $dlg.Controls.Add($l)
+        $y += 26; $i = 0
+        foreach ($item in $sec.Itens) {
+            $col = $i % $Colunas; $row = [math]::Floor($i / $Colunas); $n++
+            $b = New-Object System.Windows.Forms.Button
+            $b.Location = New-Object System.Drawing.Point(($margem + $col * ($larg + $gap)), ($y + $row * ($alt + 8)))
+            $b.Size = New-Object System.Drawing.Size($larg, $alt)
+            Style-ButtonWithTheme $b "$n. $($item.Texto)" $item.Dica $buttonFont $c.Botao $c.Texto $c.Borda $c.Hover $c.Down
+            if ($item.Risco) { $b.ForeColor = $c.Aviso }
+            $b.Tag = $item.Acao
+            $b.Add_Click({ param($s, $e) Play-ClickSound; & $s.Tag })
+            $dlg.Controls.Add($b); $i++
+        }
+        $y += [math]::Ceiling($sec.Itens.Count / $Colunas) * ($alt + 8) + 8
+    }
+    $voltar = New-BotaoJanela -Texto "Voltar" -X ($margem + $areaW - 100) -Y $y -Largura 100
+    $ToolTip.SetToolTip($voltar, "Fecha este menu (Esc).")
+    $voltar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $dlg.Controls.Add($voltar)
+    $dlg.CancelButton = $voltar
+    $dlg.ClientSize = New-Object System.Drawing.Size(($areaW + 2 * $margem), ($y + 30 + 14))
+
+    # Abre por cima da área de botões, deixando o log da direita à vista
+    $dlg.StartPosition = "Manual"
+    $dlg.Location = $form.PointToScreen((New-Object System.Drawing.Point(0, $header.Height)))
+
+    $anterior = $script:janelaAtiva
+    $script:janelaAtiva = $dlg
+    Add-Log "Menu aberto: $Titulo"
+    try { [void]$dlg.ShowDialog($form) } finally { $script:janelaAtiva = $anterior; $dlg.Dispose() }
+}
+
+function Get-AlturaTexto([string]$Texto, [int]$Largura, [System.Drawing.Font]$Fonte) {
+    $flags = [System.Windows.Forms.TextFormatFlags]::WordBreak
+    return [System.Windows.Forms.TextRenderer]::MeasureText($Texto, $Fonte, (New-Object System.Drawing.Size($Largura, 0)), $flags).Height + 4
+}
+
+# Caixa com várias opções em botões. Devolve o índice escolhido ou -1 (cancelou).
+function Select-Opcao {
+    param([string]$Titulo, [string]$Texto, [string[]]$Opcoes)
+    $d = New-JanelaAuxiliar -Titulo $Titulo -Largura 470 -Altura 100
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Location = New-Object System.Drawing.Point(16, 14)
+    $lbl.Text = $Texto
+    $lbl.Size = New-Object System.Drawing.Size(438, (Get-AlturaTexto $Texto 438 $defaultFont))
+    $d.Controls.Add($lbl)
+    $y = $lbl.Bottom + 14
+    $d.Tag = -1
+    for ($i = 0; $i -lt $Opcoes.Count; $i++) {
+        $b = New-BotaoJanela -Texto $Opcoes[$i] -X 16 -Y $y -Largura 438 -Altura 34
+        $b.Tag = $i
+        $b.Add_Click({ param($s, $e) $f = $s.FindForm(); $f.Tag = $s.Tag; $f.Close() })
+        $d.Controls.Add($b); $y += 42
+    }
+    $cancelar = New-BotaoJanela -Texto "Cancelar" -X 334 -Y ($y + 4) -Largura 120
+    $cancelar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $d.Controls.Add($cancelar); $d.CancelButton = $cancelar
+    $d.ClientSize = New-Object System.Drawing.Size(470, ($y + 48))
+    [void]$d.ShowDialog((Get-JanelaDona))
+    $r = [int]$d.Tag; $d.Dispose()
+    return $r
+}
+
+# Lista com caixinhas. Itens: @{ Texto = '...'; Marcado = $true }.
+# Devolve os índices marcados (pode ser vazio) ou $null se cancelou.
+function Show-Checklist {
+    param([string]$Titulo, [string]$Texto, [object[]]$Itens, [string]$TextoAplicar = "Aplicar")
+    $c = Get-CoresTema
+    $d = New-JanelaAuxiliar -Titulo $Titulo -Largura 540 -Altura 100
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Location = New-Object System.Drawing.Point(16, 14)
+    $lbl.Text = $Texto
+    $lbl.Size = New-Object System.Drawing.Size(508, (Get-AlturaTexto $Texto 508 $defaultFont))
+    $d.Controls.Add($lbl)
+
+    $lista = New-Object System.Windows.Forms.CheckedListBox
+    $lista.CheckOnClick = $true
+    $lista.Location = New-Object System.Drawing.Point(16, ($lbl.Bottom + 10))
+    $lista.Size = New-Object System.Drawing.Size(508, [math]::Min(380, 22 * $Itens.Count + 8))
+    $lista.BackColor = $c.LogFundo; $lista.ForeColor = $c.LogTexto
+    $lista.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $lista.Font = New-Object System.Drawing.Font($defaultFontFamily, 10)
+    foreach ($it in $Itens) { [void]$lista.Items.Add($it.Texto, [bool]$it.Marcado) }
+    $d.Controls.Add($lista)
+
+    $y = $lista.Bottom + 12
+    $todos = New-BotaoJanela -Texto "Marcar todos" -X 16 -Y $y -Largura 110
+    $todos.Add_Click({ for ($k = 0; $k -lt $lista.Items.Count; $k++) { $lista.SetItemChecked($k, $true) } })
+    $nenhum = New-BotaoJanela -Texto "Desmarcar" -X 132 -Y $y -Largura 100
+    $nenhum.Add_Click({ for ($k = 0; $k -lt $lista.Items.Count; $k++) { $lista.SetItemChecked($k, $false) } })
+    $aplicar = New-BotaoJanela -Texto $TextoAplicar -X 278 -Y $y -Largura 120 -Destaque
+    $aplicar.Add_Click({ param($s, $e) $f = $s.FindForm(); $f.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.Close() })
+    $cancelar = New-BotaoJanela -Texto "Cancelar" -X 404 -Y $y -Largura 120
+    $cancelar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $d.Controls.AddRange(@($todos, $nenhum, $aplicar, $cancelar))
+    $d.CancelButton = $cancelar
+    $d.ClientSize = New-Object System.Drawing.Size(540, ($y + 44))
+
+    $ok = $d.ShowDialog((Get-JanelaDona)) -eq [System.Windows.Forms.DialogResult]::OK
+    $sel = @($lista.CheckedIndices | ForEach-Object { [int]$_ })
+    $d.Dispose()
+    if (-not $ok) { return $null }
+    return , $sel
+}
+
+function Set-RegValor {
+    param([string]$Caminho, [string]$Nome, $Valor, [string]$Tipo = 'DWord')
+    if (-not (Test-Path $Caminho)) { New-Item -Path $Caminho -Force | Out-Null }
+    New-ItemProperty -Path $Caminho -Name $Nome -Value $Valor -PropertyType $Tipo -Force -ErrorAction Stop | Out-Null
+}
+
+# #############################################################################
+# # V112: SUBMENU "MAIS FERRAMENTAS" E SUBMENU DE DRIVERS
+# #############################################################################
+function Show-MaisFerramentas {
+    Show-Submenu -Titulo "Mais Ferramentas" -Secoes @(
+        @{ Titulo = "PÓS-FORMATAÇÃO"; Itens = @(
+            @{ Texto = "Ajustes Pós-Formatação"; Dica = "Mostra extensões, tira anúncios/sugestões e widgets, menu clássico no Win 11 etc. Você marca o que quer."; Acao = { Start-PosFormatacao } },
+            @{ Texto = "Remover Apps de Fábrica"; Dica = "Lista os apps inúteis instalados (Candy Crush, TikTok, Clipchamp...) para marcar e remover."; Acao = { Start-RemoverApps } },
+            @{ Texto = "Acertar Data e Hora"; Dica = "Escolhe o fuso horário e sincroniza o relógio pela internet (resolve erro de certificado nos sites)."; Acao = { Start-AcertarDataHora } },
+            @{ Texto = "Chave do Windows (BIOS)"; Dica = "Mostra a chave original do Windows gravada na placa (notebooks e PCs de marca). Só leitura."; Acao = { Show-ChaveWindows } },
+            @{ Texto = "Ponto de Restauração"; Dica = "Liga a Proteção do Sistema na unidade C: e cria um ponto de restauração agora."; Acao = { Start-PontoRestauracao } }
+        ) },
+        @{ Titulo = "DISCO"; Itens = @(
+            @{ Texto = "Teste de Disco (SMART)"; Dica = "Mostra o SMART detalhado e faz teste de leitura da superfície (rápido ou completo), estilo HD Scan."; Acao = { Show-TesteDisco } },
+            @{ Texto = "Verificar Disco (chkdsk)"; Dica = "Verifica a unidade C: agora ou agenda a correção (chkdsk /f ou /r) para o próximo reinício."; Acao = { Start-VerificarDisco } },
+            @{ Texto = "Otimizar Disco"; Dica = "SSD: faz o TRIM. HD: desfragmenta. Em todas as unidades internas."; Acao = { Start-OtimizarDisco } }
+        ) },
+        @{ Titulo = "TESTES DE HARDWARE"; Itens = @(
+            @{ Texto = "Teste de Tela"; Dica = "Tela cheia com cores sólidas para achar pixel morto, manchas e listras."; Acao = { Start-TesteTela } },
+            @{ Texto = "Teste de Teclado"; Dica = "Teclado ABNT2 na tela: cada tecla apertada fica verde."; Acao = { Start-TesteTeclado } }
+        ) },
+        @{ Titulo = "REDES WI-FI"; Itens = @(
+            @{ Texto = "Exportar Wi-Fi Salvas"; Dica = "Salva as redes Wi-Fi e senhas deste PC numa pasta (pendrive) para levar para a formatação nova."; Acao = { Start-ExportarWifi } },
+            @{ Texto = "Importar Wi-Fi"; Dica = "Importa as redes Wi-Fi salvas com 'Exportar Wi-Fi Salvas'."; Acao = { Start-ImportarWifi } }
+        ) }
+    )
+}
+
+function Show-MenuDrivers {
+    Show-Submenu -Titulo "Drivers" -Colunas 2 -Secoes @(
+        @{ Titulo = "BACKUP E RESTAURAÇÃO DE DRIVERS"; Itens = @(
+            @{ Texto = "Fazer Backup (exportar)"; Dica = "Exporta todos os drivers do PC para uma pasta (pendrive) antes de formatar."; Acao = { Start-BackupDrivers } },
+            @{ Texto = "Restaurar do Backup"; Dica = "Instala os drivers de uma pasta de backup (lê as subpastas). Os que não servem para o PC são ignorados."; Acao = { Start-RestaurarDrivers } }
+        ) }
+    )
+}
+
+# #############################################################################
+# # V112: Restaurar drivers de um backup
+# #############################################################################
+function Start-RestaurarDrivers {
+    $fb = New-Object System.Windows.Forms.FolderBrowserDialog
+    $fb.Description = "Escolha a pasta do backup de drivers (ex.: Drivers_NOMEDOPC_data). As subpastas também são lidas."
+    $fb.ShowNewFolderButton = $false
+    if ($fb.ShowDialog((Get-JanelaDona)) -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Restauração de drivers cancelada." -Type "Info"; return }
+    $pasta = $fb.SelectedPath
+    $qtdInf = @(Get-ChildItem $pasta -Recurse -Filter *.inf -File -ErrorAction SilentlyContinue).Count
+    if ($qtdInf -eq 0) { Add-Log "Nenhum driver (.inf) encontrado nessa pasta." -Type "Warning"; return }
+    if (-not (Confirm-Acao "Encontrados $qtdInf drivers (.inf) em:`n$pasta`n`nO Windows instala os que servirem para este PC e ignora os outros.`nA tela pode piscar e a rede cair por um instante.`n`nContinuar?" "Restaurar Drivers")) { return }
+    Start-TarefaFundo -Nome "Restauração de drivers" -Botao $buttonBackupDrivers -Argumentos @($pasta) -Script {
+        param($pasta)
+        "Instalando drivers (pode levar alguns minutos)..."
+        $saida = @(pnputil /add-driver "$pasta\*.inf" /subdirs /install 2>&1)
+        $cod = $LASTEXITCODE
+        $resumo = @($saida | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match ':\s*\d+\s*$' } | Select-Object -Last 3)
+        foreach ($r in $resumo) { $r }
+        if ($cod -eq 0) { "OK|Drivers restaurados." }
+        elseif ($cod -eq 3010) { "OK|Drivers restaurados. REINICIE o PC para concluir." }
+        elseif ($cod -eq 259) { "AVISO|Nenhum driver novo foi instalado (os do backup já estavam instalados ou não servem para este PC)." }
+        else { "AVISO|pnputil terminou com código $cod. Alguns drivers podem não ter servido; confira o Gerenciador de Dispositivos." }
+    }
+}
+
+# #############################################################################
+# # V112: Ajustes pós-formatação (escolhidos numa lista)
+# #############################################################################
+function Start-PosFormatacao {
+    $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
+    $win11 = $build -ge 22000
+    $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+    $cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+    $busca = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'
+
+    $ajustes = @(
+        @{ Texto = 'Mostrar extensões dos arquivos (.pdf, .exe, .docx...)'; Marcado = $true; Acao = { Set-RegValor $adv 'HideFileExt' 0 } },
+        @{ Texto = 'Mostrar arquivos e pastas ocultos'; Marcado = $false; Acao = { Set-RegValor $adv 'Hidden' 1 } },
+        @{ Texto = 'Explorador de Arquivos abre em "Este Computador"'; Marcado = $true; Acao = { Set-RegValor $adv 'LaunchTo' 1 } },
+        @{ Texto = 'Tirar anúncios, sugestões e apps que se instalam sozinhos'; Marcado = $true; Acao = {
+            foreach ($n in 'SilentInstalledAppsEnabled', 'SystemPaneSuggestionsEnabled', 'SoftLandingEnabled', 'PreInstalledAppsEnabled', 'OemPreInstalledAppsEnabled',
+                           'RotatingLockScreenOverlayEnabled', 'SubscribedContent-310093Enabled', 'SubscribedContent-338388Enabled', 'SubscribedContent-338389Enabled',
+                           'SubscribedContent-338393Enabled', 'SubscribedContent-353694Enabled', 'SubscribedContent-353696Enabled') { Set-RegValor $cdm $n 0 }
+            Set-RegValor 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 0
+            Set-RegValor $adv 'ShowSyncProviderNotifications' 0
+            Set-RegValor $adv 'Start_IrisRecommendations' 0
+            Set-RegValor 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement' 'ScoobeSystemSettingEnabled' 0
+            Set-RegValor 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsConsumerFeatures' 1 } },
+        @{ Texto = 'Desligar Notícias e Widgets da barra de tarefas'; Marcado = $true; Acao = {
+            Set-RegValor 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Feeds' 'EnableFeeds' 0
+            Set-RegValor 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0 } },
+        @{ Texto = 'Tirar Bing/internet da pesquisa do Iniciar'; Marcado = $true; Acao = {
+            Set-RegValor $busca 'BingSearchEnabled' 0
+            Set-RegValor 'HKCU:\Software\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 1 } },
+        @{ Texto = 'Pesquisa da barra de tarefas só como ícone (lupa)'; Marcado = $false; Acao = { Set-RegValor $busca 'SearchboxTaskbarMode' 1 } },
+        @{ Texto = 'Esconder o botão "Visão de Tarefas"'; Marcado = $false; Acao = { Set-RegValor $adv 'ShowTaskViewButton' 0 } }
+    )
+    if ($win11) {
+        $ajustes += @{ Texto = 'Windows 11: menu clássico no botão direito (sem "Mostrar mais opções")'; Marcado = $true; Acao = {
+            $k = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'
+            if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null }
+            Set-ItemProperty -Path $k -Name '(default)' -Value '' -ErrorAction Stop } }
+        $ajustes += @{ Texto = 'Windows 11: botão Iniciar e ícones alinhados à esquerda'; Marcado = $true; Acao = { Set-RegValor $adv 'TaskbarAl' 0 } }
+    }
+
+    $sel = Show-Checklist -Titulo "Ajustes Pós-Formatação" -Itens $ajustes `
+        -Texto "Marque o que aplicar neste PC. Vale para o usuário que está logado.`nNo final o Explorer (barra de tarefas) reinicia sozinho."
+    if ($null -eq $sel) { Add-Log "Ajustes pós-formatação cancelados." -Type "Info"; return }
+    if ($sel.Count -eq 0) { Add-Log "Nenhum ajuste marcado." -Type "Warning"; return }
+
+    Add-Log "Aplicando $($sel.Count) ajustes pós-formatação..."
+    foreach ($i in $sel) {
+        $a = $ajustes[$i]
+        try { & $a.Acao; Add-Log "OK: $($a.Texto)" -Type "Success" }
+        catch { Add-Log "Falhou: $($a.Texto) ($($_.Exception.Message))" -Type "Error" }
+    }
+    Add-Log "Reiniciando o Explorer..."
+    Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+    Add-Log "Ajustes aplicados. Widgets e anúncios podem precisar sair e entrar na conta (ou reiniciar)." -Type "Success"
+}
+
+# #############################################################################
+# # V112: Remover apps de fábrica (só os que estiverem instalados)
+# #############################################################################
+function Start-RemoverApps {
+    Add-Log "Procurando apps de fábrica instalados..."
+    $dona = Get-JanelaDona
+    $dona.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        $nomes = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+        try { $nomes += @(Get-AppxProvisionedPackage -Online -ErrorAction Stop | ForEach-Object { $_.DisplayName }) } catch {}
+        $nomes = @($nomes | Sort-Object -Unique)
+    } finally { $dona.Cursor = [System.Windows.Forms.Cursors]::Default }
+
+    # Nome amigável, vem marcado?, padrões dos pacotes
+    $catalogo = @(
+        @('Candy Crush e outros jogos King', $true, @('*CandyCrush*', 'king.com.*')),
+        @('TikTok', $true, @('*TikTok*')),
+        @('Instagram', $true, @('*Instagram*')),
+        @('Facebook / Messenger', $true, @('*Facebook*')),
+        @('Spotify (atalho de instalação)', $true, @('*Spotify*')),
+        @('Disney+', $true, @('*Disney*')),
+        @('Prime Video', $true, @('*AmazonVideo*', '*PrimeVideo*')),
+        @('LinkedIn', $true, @('*LinkedIn*')),
+        @('Twitter / X', $true, @('*Twitter*')),
+        @('Clipchamp (editor de vídeo)', $true, @('Clipchamp.Clipchamp')),
+        @('Notícias (Bing News)', $true, @('Microsoft.BingNews')),
+        @('Bing Search', $true, @('Microsoft.BingSearch')),
+        @('Dicas / Introdução', $true, @('Microsoft.Getstarted')),
+        @('Obter Ajuda', $true, @('Microsoft.GetHelp')),
+        @('Hub de Comentários', $true, @('Microsoft.WindowsFeedbackHub')),
+        @('Paciência (Solitaire Collection)', $true, @('Microsoft.MicrosoftSolitaireCollection')),
+        @('Microsoft 365 (Office Hub)', $true, @('Microsoft.MicrosoftOfficeHub')),
+        @('Skype', $true, @('Microsoft.SkypeApp')),
+        @('Teams pessoal (chat do Windows 11)', $true, @('MicrosoftTeams')),
+        @('Pessoas', $true, @('Microsoft.People')),
+        @('Mapas', $true, @('Microsoft.WindowsMaps')),
+        @('Portal de Realidade Misturada', $true, @('Microsoft.MixedReality.Portal')),
+        @('Visualizador 3D', $true, @('Microsoft.Microsoft3DViewer')),
+        @('Paint 3D', $true, @('Microsoft.MSPaint')),
+        @('Cortana', $true, @('Microsoft.549981C3F5F10')),
+        @('Power Automate', $true, @('Microsoft.PowerAutomateDesktop')),
+        @('Família Microsoft', $true, @('MicrosoftCorporationII.MicrosoftFamily')),
+        @('Dev Home', $true, @('Microsoft.Windows.DevHome')),
+        @('Xbox (app e barra de jogo)', $false, @('Microsoft.XboxApp', 'Microsoft.GamingApp', 'Microsoft.XboxGamingOverlay', 'Microsoft.XboxGameOverlay', 'Microsoft.XboxSpeechToTextOverlay')),
+        @('Clima', $false, @('Microsoft.BingWeather')),
+        @('Filmes e TV', $false, @('Microsoft.ZuneVideo')),
+        @('To Do (tarefas)', $false, @('Microsoft.Todos')),
+        @('Outlook novo', $false, @('Microsoft.OutlookForWindows')),
+        @('Copilot', $false, @('Microsoft.Copilot'))
+    )
+    $itens = @()
+    foreach ($c in $catalogo) {
+        $achados = @($nomes | Where-Object { $n = $_; @($c[2] | Where-Object { $n -like $_ }).Count -gt 0 })
+        if ($achados.Count -gt 0) { $itens += @{ Texto = $c[0]; Marcado = $c[1]; Pacotes = $achados } }
+    }
+    if ($itens.Count -eq 0) { Add-Log "Nenhum app de fábrica da lista está instalado. PC limpo!" -Type "Success"; return }
+
+    $sel = Show-Checklist -Titulo "Remover Apps de Fábrica" -Itens $itens -TextoAplicar "Remover" `
+        -Texto "Apps encontrados neste PC. Marque os que quer remover (para todos os usuários e para usuários novos).`nCalculadora, Fotos, Loja, Câmera e Bloco de Notas não aparecem aqui de propósito."
+    if ($null -eq $sel) { Add-Log "Remoção de apps cancelada." -Type "Info"; return }
+    if ($sel.Count -eq 0) { Add-Log "Nenhum app marcado." -Type "Warning"; return }
+    $pacotes = @($sel | ForEach-Object { $itens[$_].Pacotes } | Sort-Object -Unique)
+
+    Start-TarefaFundo -Nome "Remoção de apps" -Argumentos @(, $pacotes) -Script {
+        param($pacotes)
+        $removidos = 0
+        foreach ($p in $pacotes) {
+            $ok = $false
+            foreach ($pk in @(Get-AppxPackage -AllUsers -Name $p -ErrorAction SilentlyContinue)) {
+                try { Remove-AppxPackage -Package $pk.PackageFullName -AllUsers -ErrorAction Stop; $ok = $true }
+                catch { try { Remove-AppxPackage -Package $pk.PackageFullName -ErrorAction Stop; $ok = $true } catch {} }
+            }
+            foreach ($pv in @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $p })) {
+                try { Remove-AppxProvisionedPackage -Online -PackageName $pv.PackageName -ErrorAction Stop | Out-Null; $ok = $true } catch {}
+            }
+            if ($ok) { $removidos++; "Removido: $p" } else { "AVISO|Não removeu: $p" }
+        }
+        "OK|$removidos de $($pacotes.Count) pacotes removidos."
+    }
+}
+
+# #############################################################################
+# # V112: Acertar data, hora e fuso horário
+# #############################################################################
+function Start-AcertarDataHora {
+    $zonas = [ordered]@{
+        'E. South America Standard Time'  = 'Brasília (SP, RJ, MG, ES, Sul, GO, DF) - UTC-3'
+        'SA Eastern Standard Time'        = 'Fortaleza / Recife / Belém (NE, PA, AP) - UTC-3'
+        'Bahia Standard Time'             = 'Salvador (BA) - UTC-3'
+        'Tocantins Standard Time'         = 'Palmas (TO) - UTC-3'
+        'Central Brazilian Standard Time' = 'Cuiabá / Campo Grande (MT, MS) - UTC-4'
+        'SA Western Standard Time'        = 'Manaus / Porto Velho / Boa Vista - UTC-4'
+        'SA Pacific Standard Time'        = 'Rio Branco (AC) - UTC-5'
+        'UTC-02'                          = 'Fernando de Noronha - UTC-2'
+    }
+    $tzAtual = Get-TimeZone
+    $ids = @($zonas.Keys)
+    $textos = @($zonas.Values)
+    if ($ids -notcontains $tzAtual.Id) { $ids = @($tzAtual.Id) + $ids; $textos = @("Manter o atual: $($tzAtual.DisplayName)") + $textos }
+
+    $d = New-JanelaAuxiliar -Titulo "Acertar Data e Hora" -Largura 470 -Altura 190
+    $info = New-Object System.Windows.Forms.Label
+    $info.Location = New-Object System.Drawing.Point(16, 14); $info.Size = New-Object System.Drawing.Size(438, 40)
+    $info.Text = "Relógio agora: $(Get-Date -Format 'dd/MM/yyyy HH:mm')`nFuso atual: $($tzAtual.DisplayName)"
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Location = New-Object System.Drawing.Point(16, 64); $lbl.AutoSize = $true; $lbl.Text = "Fuso horário:"
+    $cmb = New-Object System.Windows.Forms.ComboBox
+    $cmb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $cmb.Location = New-Object System.Drawing.Point(16, 84); $cmb.Size = New-Object System.Drawing.Size(438, 24)
+    foreach ($t in $textos) { [void]$cmb.Items.Add($t) }
+    $cmb.SelectedIndex = [math]::Max(0, [array]::IndexOf($ids, $tzAtual.Id))
+    $ok = New-BotaoJanela -Texto "Acertar agora" -X 208 -Y 140 -Largura 120 -Destaque
+    $ok.Add_Click({ param($s, $e) $f = $s.FindForm(); $f.DialogResult = [System.Windows.Forms.DialogResult]::OK; $f.Close() })
+    $cancelar = New-BotaoJanela -Texto "Cancelar" -X 334 -Y 140 -Largura 120
+    $cancelar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $d.Controls.AddRange(@($info, $lbl, $cmb, $ok, $cancelar)); $d.CancelButton = $cancelar
+    $resposta = $d.ShowDialog((Get-JanelaDona))
+    $idEscolhido = $ids[$cmb.SelectedIndex]; $textoEscolhido = $textos[$cmb.SelectedIndex]
+    $d.Dispose()
+    if ($resposta -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Acerto de data e hora cancelado." -Type "Info"; return }
+
+    if ($idEscolhido -ne $tzAtual.Id) {
+        try { Set-TimeZone -Id $idEscolhido -ErrorAction Stop; [System.TimeZoneInfo]::ClearCachedData(); Add-Log "Fuso horário definido: $textoEscolhido" -Type "Success" }
+        catch { Add-Log "Não consegui mudar o fuso horário: $($_.Exception.Message)" -Type "Error" }
+    }
+
+    Start-TarefaFundo -Nome "Acerto de data e hora" -Script {
+        # Deixa o Windows acertando o relógio sozinho daqui para frente
+        Set-Service -Name w32time -StartupType Automatic -ErrorAction SilentlyContinue
+        Start-Service -Name w32time -ErrorAction SilentlyContinue
+        w32tm /config /manualpeerlist:"a.st1.ntp.br,0x9 b.st1.ntp.br,0x9 time.windows.com,0x9" /syncfromflags:manual /update 2>&1 | Out-Null
+
+        function Get-HoraNtp([string]$servidor) {
+            $udp = New-Object System.Net.Sockets.UdpClient
+            $udp.Client.ReceiveTimeout = 3000
+            try {
+                $udp.Connect($servidor, 123)
+                $pacote = New-Object byte[] 48; $pacote[0] = 0x1B
+                [void]$udp.Send($pacote, 48)
+                $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+                $r = $udp.Receive([ref]$ep)
+                $seg = [long]$r[40] * 16777216 + [long]$r[41] * 65536 + [long]$r[42] * 256 + [long]$r[43]
+                $fra = [long]$r[44] * 16777216 + [long]$r[45] * 65536 + [long]$r[46] * 256 + [long]$r[47]
+                $ms = $seg * 1000.0 + ($fra * 1000.0) / 4294967296.0
+                return (New-Object DateTime(1900, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).AddMilliseconds($ms)
+            } finally { $udp.Close() }
+        }
+
+        $utc = $null
+        foreach ($s in 'a.st1.ntp.br', 'time.windows.com', 'pool.ntp.org') {
+            try { $utc = Get-HoraNtp $s; "Hora obtida de $s"; break } catch {}
+        }
+        if (-not $utc) {
+            # Porta 123 bloqueada: usa a hora do cabeçalho de um site (HTTP simples, sem certificado)
+            try {
+                $resp = Invoke-WebRequest -Uri 'http://www.google.com' -Method Head -UseBasicParsing -TimeoutSec 10
+                $utc = [DateTime]::Parse($resp.Headers['Date'], [Globalization.CultureInfo]::InvariantCulture).ToUniversalTime()
+                "Hora obtida pela internet (HTTP)"
+            } catch {}
+        }
+        if (-not $utc) { "ERRO|Não consegui pegar a hora da internet. O PC está conectado?"; return }
+
+        $dif = ($utc - [DateTime]::UtcNow).TotalSeconds
+        if ([math]::Abs($dif) -gt 2) {
+            $ts = [TimeSpan]::FromSeconds([math]::Abs($dif))
+            $quanto = if ($ts.TotalDays -ge 1) { "{0:N0} dias" -f $ts.TotalDays } elseif ($ts.TotalHours -ge 1) { "{0:N1} horas" -f $ts.TotalHours } elseif ($ts.TotalMinutes -ge 1) { "{0:N0} minutos" -f $ts.TotalMinutes } else { "{0:N0} segundos" -f $ts.TotalSeconds }
+            $sentido = if ($dif -gt 0) { "atrasado" } else { "adiantado" }
+            try { Set-Date -Date $utc.ToLocalTime() -ErrorAction Stop | Out-Null; "OK|Relógio estava $sentido $quanto. Corrigido." }
+            catch { "ERRO|Não consegui mudar a hora: $($_.Exception.Message)" }
+        } else {
+            "OK|Relógio já estava certo."
+        }
+        w32tm /resync /force 2>&1 | Out-Null
+        "OK|Agora: $(Get-Date -Format 'dd/MM/yyyy HH:mm:ss'). Horário automático ligado."
+    }
+}
+
+# #############################################################################
+# # V112: Mostrar a chave original do Windows gravada na BIOS (OEM)
+# #############################################################################
+function Show-ChaveWindows {
+    $sls = Get-CimInstance SoftwareLicensingService -ErrorAction SilentlyContinue
+    $chave = "$($sls.OA3xOriginalProductKey)".Trim()
+    $desc = "$($sls.OA3xOriginalProductKeyDescription)".Trim()
+    if (-not $chave) {
+        Add-Log "Este PC não tem chave do Windows gravada na BIOS (comum em PC montado ou licença digital)." -Type "Warning"
+        [System.Windows.Forms.MessageBox]::Show("Este PC não tem chave do Windows gravada na BIOS.`n`nIsso é normal em PC montado ou quando a licença é digital (vinculada à conta Microsoft ou ao hardware).", "Chave do Windows", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+        return
+    }
+    $nomesEdicao = @{ 'CoreSingleLanguage' = 'Home Single Language'; 'CoreCountrySpecific' = 'Home (China)'; 'Core' = 'Home'; 'Professional' = 'Pro'; 'ProfessionalWorkstation' = 'Pro for Workstations'; 'Education' = 'Education'; 'Enterprise' = 'Enterprise' }
+    $edBios = ''
+    foreach ($k in ($nomesEdicao.Keys | Sort-Object Length -Descending)) { if ($desc -match "\b$k\b") { $edBios = $k; break } }
+    $reg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $edAtual = "$($reg.EditionID)"
+    $ativado = @(Get-CimInstance SoftwareLicensingProduct -Filter "PartialProductKey IS NOT NULL AND Name LIKE 'Windows%'" -ErrorAction SilentlyContinue | Where-Object { $_.LicenseStatus -eq 1 }).Count -gt 0
+
+    $txtEdicao = if ($edBios) { $nomesEdicao[$edBios] } else { $desc }
+    $txtAtual = if ($nomesEdicao.ContainsKey($edAtual)) { $nomesEdicao[$edAtual] } else { $edAtual }
+    $obs = "Chave da BIOS: Windows $txtEdicao`nInstalado agora: Windows $txtAtual  -  $(if ($ativado) { 'ATIVADO' } else { 'NÃO ativado' })"
+    if ($edBios -and $edAtual -and $edBios -ne $edAtual) { $obs += "`n`nATENÇÃO: a chave é de outra edição. Para usar essa chave, instale o Windows $txtEdicao." }
+
+    $c = Get-CoresTema
+    $d = New-JanelaAuxiliar -Titulo "Chave do Windows (BIOS)" -Largura 470 -Altura 200
+    $txt = New-Object System.Windows.Forms.TextBox
+    $txt.ReadOnly = $true; $txt.Text = $chave; $txt.TextAlign = "Center"
+    $txt.Font = New-Object System.Drawing.Font("Consolas", 14, [System.Drawing.FontStyle]::Bold)
+    $txt.Location = New-Object System.Drawing.Point(16, 16); $txt.Size = New-Object System.Drawing.Size(438, 30)
+    $txt.BackColor = $c.LogFundo; $txt.ForeColor = $c.LogTexto
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Location = New-Object System.Drawing.Point(16, 60); $lbl.Size = New-Object System.Drawing.Size(438, 80); $lbl.Text = $obs
+    $copiar = New-BotaoJanela -Texto "Copiar chave" -X 208 -Y 154 -Largura 120 -Destaque
+    $copiar.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($txt.Text); Add-Log "Chave copiada para a área de transferência." -Type "Success" })
+    $fechar = New-BotaoJanela -Texto "Fechar" -X 334 -Y 154 -Largura 120
+    $fechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $d.Controls.AddRange(@($txt, $lbl, $copiar, $fechar)); $d.CancelButton = $fechar
+    Add-Log "Chave OEM encontrada na BIOS (Windows $txtEdicao)." -Type "Success"
+    [void]$d.ShowDialog((Get-JanelaDona))
+    $d.Dispose()
+}
+
+# #############################################################################
+# # V112: Criar ponto de restauração
+# #############################################################################
+function Start-PontoRestauracao {
+    Start-TarefaFundo -Nome "Ponto de restauração" -Script {
+        try { Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop; "Proteção do Sistema ligada na unidade $env:SystemDrive" }
+        catch { "AVISO|Não consegui ligar a Proteção do Sistema: $($_.Exception.Message)" }
+        # Por padrão o Windows só deixa criar 1 ponto a cada 24 h
+        $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+        Set-ItemProperty -Path $k -Name SystemRestorePointCreationFrequency -Value 0 -Type DWord -ErrorAction SilentlyContinue
+        $antes = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+        "Criando o ponto (pode levar 1 ou 2 minutos)..."
+        try {
+            Checkpoint-Computer -Description ("IDEIA INFORMATICA - " + (Get-Date -Format 'dd/MM/yyyy HH:mm')) -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+        } catch { "ERRO|Falha ao criar: $($_.Exception.Message)"; return }
+        $depois = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
+        if ($depois -gt $antes) { "OK|Ponto de restauração criado ($depois no total)." }
+        else { "AVISO|O Windows não confirmou o ponto novo. Confira em 'Criar um ponto de restauração'." }
+    }
+}
+
+# #############################################################################
+# # V112: Verificar disco (chkdsk) e otimizar (TRIM / desfragmentar)
+# #############################################################################
+function Start-VerificarDisco {
+    $op = Select-Opcao -Titulo "Verificar Disco (C:)" -Texto "Como verificar o sistema de arquivos da unidade C:?`n(Para testar o disco físico, setores e SMART use o 'Teste de Disco'.)" -Opcoes @(
+        "Verificar agora, sem reiniciar (só procura erros)",
+        "Corrigir no próximo reinício (chkdsk /f) - poucos minutos",
+        "Verificação completa no reinício (chkdsk /r) - HORAS no HD")
+    switch ($op) {
+        0 {
+            Start-TarefaFundo -Nome "Verificação de disco" -Script {
+                "Verificando a unidade C: (pode levar alguns minutos)..."
+                chkdsk C: /scan 2>&1 | Out-Null
+                switch ($LASTEXITCODE) {
+                    0 { "OK|Nenhum problema encontrado na unidade C:." }
+                    1 { "OK|Erros encontrados e corrigidos na unidade C:." }
+                    2 { "OK|Verificação concluída." }
+                    3 { "AVISO|Encontrou problemas que precisam de correção no reinício. Use 'Corrigir no próximo reinício'." }
+                    default { "AVISO|chkdsk terminou com código $LASTEXITCODE." }
+                }
+            }
+        }
+        { $_ -in 1, 2 } {
+            $agendado = $false
+            if ($op -eq 1) {
+                # Marca a unidade para o Windows rodar a correção (autochk = chkdsk /f) no próximo boot
+                fsutil dirty set C: 2>&1 | Out-Null
+                $agendado = ($LASTEXITCODE -eq 0)
+            } else {
+                $sim = if ([System.Globalization.CultureInfo]::InstalledUICulture.TwoLetterISOLanguageName -eq 'pt') { 'S' } else { 'Y' }
+                cmd /c "echo $sim| chkdsk C: /r" 2>&1 | Out-Null
+                $boot = ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name BootExecute -ErrorAction SilentlyContinue).BootExecute) -join ' '
+                $agendado = $boot -match '\\\?\?\\C:'
+            }
+            if (-not $agendado) { Add-Log "Não consegui agendar a verificação. Rode no CMD como administrador: chkdsk C: $(if ($op -eq 1) { '/f' } else { '/r' })" -Type "Error"; return }
+            Add-Log "Verificação agendada para o próximo reinício (chkdsk $(if ($op -eq 1) { '/f' } else { '/r' }))." -Type "Success"
+            if (Confirm-Acao "Verificação agendada. Ela roda antes do Windows abrir.`nNão desligue o PC durante a verificação.`n`nReiniciar agora?" "Verificar Disco") {
+                Add-Log "REINICIANDO O COMPUTADOR..." -Type "Warning"
+                Restart-Computer -Force
+            }
+        }
+        default { Add-Log "Verificação de disco cancelada." -Type "Info" }
+    }
+}
+
+function Start-OtimizarDisco {
+    if (-not (Confirm-Acao "Vai otimizar todas as unidades internas:`n- SSD: TRIM (rápido)`n- HD: desfragmentação (pode demorar)`n`nContinuar?" "Otimizar Disco")) { return }
+    Start-TarefaFundo -Nome "Otimização de disco" -Script {
+        foreach ($v in @(Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter -and $_.FileSystem -eq 'NTFS' })) {
+            $l = "$($v.DriveLetter)"
+            $tipo = ''
+            try { $n = (Get-Partition -DriveLetter $l -ErrorAction Stop | Get-Disk -ErrorAction Stop).Number; $tipo = "$((Get-PhysicalDisk | Where-Object { $_.DeviceId -eq "$n" }).MediaType)" } catch {}
+            try {
+                if ($tipo -eq 'SSD') { Optimize-Volume -DriveLetter $l -ReTrim -ErrorAction Stop; "OK|Unidade ${l}: SSD, TRIM feito." }
+                else { "Unidade ${l}: otimizando ($tipo)..."; Optimize-Volume -DriveLetter $l -ErrorAction Stop; "OK|Unidade ${l}: otimizada." }
+            } catch { "AVISO|Unidade ${l}: $($_.Exception.Message)" }
+        }
+    }
+}
+
+# #############################################################################
+# # V112: Exportar / importar redes Wi-Fi salvas
+# #############################################################################
+function Start-ExportarWifi {
+    $fb = New-Object System.Windows.Forms.FolderBrowserDialog
+    $fb.Description = "Onde salvar as redes Wi-Fi? (de preferência um pendrive)"
+    $fb.SelectedPath = [Environment]::GetFolderPath('Desktop')
+    if ($fb.ShowDialog((Get-JanelaDona)) -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Exportação de Wi-Fi cancelada." -Type "Info"; return }
+    $destino = Join-Path $fb.SelectedPath ("WiFi_{0}_{1}" -f $env:COMPUTERNAME, (Get-Date -Format 'yyyy-MM-dd'))
+    New-Item -ItemType Directory -Path $destino -Force | Out-Null
+    netsh wlan export profile key=clear folder="$destino" 2>&1 | Out-Null
+    $qtd = @(Get-ChildItem $destino -Filter *.xml -ErrorAction SilentlyContinue).Count
+    if ($qtd -eq 0) {
+        Remove-Item $destino -Recurse -Force -ErrorAction SilentlyContinue
+        Add-Log "Nenhuma rede Wi-Fi salva neste PC (ou o serviço de Wi-Fi está desligado)." -Type "Warning"; return
+    }
+    Add-Log "$qtd redes Wi-Fi exportadas para $destino" -Type "Success"
+    Add-Log "ATENÇÃO: os arquivos têm as senhas do Wi-Fi visíveis. Apague a pasta depois de importar." -Type "Warning"
+}
+
+function Start-ImportarWifi {
+    $fb = New-Object System.Windows.Forms.FolderBrowserDialog
+    $fb.Description = "Escolha a pasta com as redes Wi-Fi exportadas (WiFi_NOMEDOPC_data):"
+    $fb.ShowNewFolderButton = $false
+    if ($fb.ShowDialog((Get-JanelaDona)) -ne [System.Windows.Forms.DialogResult]::OK) { Add-Log "Importação de Wi-Fi cancelada." -Type "Info"; return }
+    $arquivos = @(Get-ChildItem $fb.SelectedPath -Filter *.xml -Recurse -ErrorAction SilentlyContinue)
+    if ($arquivos.Count -eq 0) { Add-Log "Nenhum arquivo de rede Wi-Fi (.xml) nessa pasta." -Type "Warning"; return }
+    $ok = 0
+    foreach ($a in $arquivos) {
+        netsh wlan add profile filename="$($a.FullName)" user=all 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { $ok++ }
+    }
+    if ($ok -eq $arquivos.Count) { Add-Log "$ok redes Wi-Fi importadas." -Type "Success" }
+    elseif ($ok -gt 0) { Add-Log "$ok de $($arquivos.Count) redes Wi-Fi importadas." -Type "Warning" }
+    else { Add-Log "Nenhuma rede importada. Este PC tem placa Wi-Fi e o serviço 'Configuração Automática de WLAN' está ligado?" -Type "Error" }
+}
+
+# #############################################################################
+# # V112: Teste de tela (cores sólidas em tela cheia)
+# #############################################################################
+function Start-TesteTela {
+    $cores = @(
+        @('Branco', [System.Drawing.Color]::White), @('Preto', [System.Drawing.Color]::Black),
+        @('Vermelho', [System.Drawing.Color]::FromArgb(255, 255, 0, 0)), @('Verde', [System.Drawing.Color]::FromArgb(255, 0, 255, 0)),
+        @('Azul', [System.Drawing.Color]::FromArgb(255, 0, 0, 255)), @('Cinza', [System.Drawing.Color]::FromArgb(255, 128, 128, 128))
+    )
+    $t = New-Object System.Windows.Forms.Form
+    $t.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $t.StartPosition = "Manual"
+    $t.Bounds = [System.Windows.Forms.Screen]::FromControl($form).Bounds
+    $t.TopMost = $true; $t.ShowInTaskbar = $false; $t.KeyPreview = $true
+    $t.BackColor = [System.Drawing.Color]::Black
+    $estado = @{ I = -1; CursorOculto = $false }
+
+    $info = New-Object System.Windows.Forms.Label
+    $info.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $info.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $info.ForeColor = [System.Drawing.Color]::White
+    $info.Font = New-Object System.Drawing.Font($defaultFontFamily, 16)
+    $info.Text = "TESTE DE TELA`n`nClique ou aperte Espaço / seta para a direita para trocar a cor.`nBotão direito ou seta para a esquerda volta.  Esc sai.`n`nProcure pontos que não mudam de cor (pixel morto ou aceso), manchas e listras."
+    $t.Controls.Add($info)
+
+    $trocar = {
+        param([int]$passo)
+        $estado.I += $passo
+        if ($estado.I -lt 0) { $estado.I = $cores.Count - 1 }
+        if ($estado.I -ge $cores.Count) { $estado.I = 0 }
+        $info.Visible = $false
+        $t.BackColor = $cores[$estado.I][1]
+        if (-not $estado.CursorOculto) { [System.Windows.Forms.Cursor]::Hide(); $estado.CursorOculto = $true }
+    }
+    $clique = { param($s, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right) { & $trocar -1 } else { & $trocar 1 } }
+    $t.Add_MouseClick($clique); $info.Add_MouseClick($clique)
+    $t.Add_KeyDown({
+        param($s, $e)
+        switch ($e.KeyCode) {
+            'Escape' { $s.Close() }
+            'Left' { & $trocar -1 }
+            'Back' { & $trocar -1 }
+            default { & $trocar 1 }
+        }
+    })
+    $t.Add_FormClosed({ if ($estado.CursorOculto) { [System.Windows.Forms.Cursor]::Show() } })
+    Add-Log "Teste de tela aberto (Esc para sair)."
+    [void]$t.ShowDialog((Get-JanelaDona))
+    $t.Dispose()
+    Add-Log "Teste de tela encerrado."
+}
+
+# #############################################################################
+# # V112: Teste de teclado (layout ABNT2)
+# #############################################################################
+function Start-TesteTeclado {
+    if (-not ('IdeiaInfo.FiltroTeclas' -as [type])) {
+        # Lê o código da tecla direto da mensagem do Windows para separar
+        # Shift/Ctrl/Alt da esquerda e da direita e o Enter do teclado numérico.
+        Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+namespace IdeiaInfo {
+    public class FiltroTeclas : System.Windows.Forms.IMessageFilter {
+        public int Vk; public int Scan; public bool Estendida;
+        public bool PreFilterMessage(ref System.Windows.Forms.Message m) {
+            if (m.Msg == 0x100 || m.Msg == 0x101 || m.Msg == 0x104 || m.Msg == 0x105) {
+                long lp = m.LParam.ToInt64();
+                Vk = m.WParam.ToInt32(); Scan = (int)((lp >> 16) & 0xFF); Estendida = ((lp >> 24) & 1) == 1;
+            }
+            return false;
+        }
+    }
+}
+'@
+    }
+    $filtro = New-Object IdeiaInfo.FiltroTeclas
+
+    $u = 38; $margem = 20; $topo = 70
+    $corFundo = [System.Drawing.Color]::FromArgb(255, 28, 30, 36)
+    $corTecla = [System.Drawing.Color]::FromArgb(255, 58, 62, 74)
+    $corTestada = [System.Drawing.Color]::FromArgb(255, 60, 170, 90)
+    $corApertada = [System.Drawing.Color]::FromArgb(255, 255, 210, 0)
+
+    # Cada segmento: posição (em unidades de tecla) e as teclas: texto, id, largura, altura
+    $segmentos = @(
+        @{ X = 0; Y = 0; T = @(@('Esc', '27'), @('', $null), @('F1', '112'), @('F2', '113'), @('F3', '114'), @('F4', '115'), @('', $null, 0.5), @('F5', '116'), @('F6', '117'), @('F7', '118'), @('F8', '119'), @('', $null, 0.5), @('F9', '120'), @('F10', '121'), @('F11', '122'), @('F12', '123')) },
+        @{ X = 15.5; Y = 0; T = @(@('PrtSc', '44'), @('ScrLk', '145'), @('Pause', '19')) },
+        @{ X = 0; Y = 1.25; T = @(@("'", '192'), @('1', '49'), @('2', '50'), @('3', '51'), @('4', '52'), @('5', '53'), @('6', '54'), @('7', '55'), @('8', '56'), @('9', '57'), @('0', '48'), @('-', '189'), @('=', '187'), @('Backspace', '8', 2)) },
+        @{ X = 15.5; Y = 1.25; T = @(@('Ins', '45'), @('Home', '36'), @('PgUp', '33')) },
+        @{ X = 19; Y = 1.25; T = @(@('Num', '144'), @('/', '111'), @('*', '106'), @('-', '109')) },
+        @{ X = 0; Y = 2.25; T = @(@('Tab', '9', 1.5), @('Q', '81'), @('W', '87'), @('E', '69'), @('R', '82'), @('T', '84'), @('Y', '89'), @('U', '85'), @('I', '73'), @('O', '79'), @('P', '80'), @('´', '219'), @('[', '221'), @('Enter', '13', 1.5, 2)) },
+        @{ X = 15.5; Y = 2.25; T = @(@('Del', '46'), @('End', '35'), @('PgDn', '34')) },
+        @{ X = 19; Y = 2.25; T = @(@('7', '103'), @('8', '104'), @('9', '105'), @('+', '107', 1, 2)) },
+        @{ X = 0; Y = 3.25; T = @(@('Caps', '20', 1.5), @('A', '65'), @('S', '83'), @('D', '68'), @('F', '70'), @('G', '71'), @('H', '72'), @('J', '74'), @('K', '75'), @('L', '76'), @('Ç', '186'), @('~', '222'), @(']', '220')) },
+        @{ X = 19; Y = 3.25; T = @(@('4', '100'), @('5', '101'), @('6', '102')) },
+        @{ X = 0; Y = 4.25; T = @(@('Shift', '160', 1.25), @('\', '226'), @('Z', '90'), @('X', '88'), @('C', '67'), @('V', '86'), @('B', '66'), @('N', '78'), @('M', '77'), @(',', '188'), @('.', '190'), @(';', '191'), @('/', '193'), @('Shift', '161', 1.75)) },
+        @{ X = 16.5; Y = 4.25; T = @(, @([string][char]0x2191, '38')) },
+        @{ X = 19; Y = 4.25; T = @(@('1', '97'), @('2', '98'), @('3', '99'), @('Enter', '13E', 1, 2)) },
+        @{ X = 0; Y = 5.25; T = @(@('Ctrl', '162', 1.5), @('Win', '91', 1.25), @('Alt', '164', 1.25), @('Espaço', '32', 6.25), @('AltGr', '165', 1.25), @('Menu', '93', 1.25), @('Ctrl', '163', 2.25)) },
+        @{ X = 15.5; Y = 5.25; T = @(@([string][char]0x2190, '37'), @([string][char]0x2193, '40'), @([string][char]0x2192, '39')) },
+        @{ X = 19; Y = 5.25; T = @(@('0', '96', 2), @(',', '110')) }
+    )
+
+    $j = New-Object System.Windows.Forms.Form
+    $j.Text = "Teste de Teclado (ABNT2)"
+    $j.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $j.MaximizeBox = $false; $j.MinimizeBox = $false; $j.ShowInTaskbar = $false
+    $j.StartPosition = "CenterScreen"
+    $j.BackColor = $corFundo; $j.ForeColor = [System.Drawing.Color]::White
+    $j.ClientSize = New-Object System.Drawing.Size((23 * $u + 2 * $margem), ($topo + [int](6.25 * $u) + 70))
+    $j.KeyPreview = $true
+
+    $titulo = New-Object System.Windows.Forms.Label
+    $titulo.Location = New-Object System.Drawing.Point($margem, 14); $titulo.Size = New-Object System.Drawing.Size((23 * $u), 44)
+    $titulo.Font = New-Object System.Drawing.Font($defaultFontFamily, 10)
+    $titulo.Text = "Aperte cada tecla: amarelo = apertada agora, verde = já testada.  Para sair, feche a janela no X.`nFn e teclas de volume/brilho não aparecem aqui (só em 'Última tecla'). AltGr também acende o Ctrl esquerdo (normal)."
+    $j.Controls.Add($titulo)
+
+    $fonteTecla = New-Object System.Drawing.Font($defaultFontFamily, 8.25, [System.Drawing.FontStyle]::Bold)
+    $fontePequena = New-Object System.Drawing.Font($defaultFontFamily, 6.75, [System.Drawing.FontStyle]::Bold)
+    $mapa = @{}
+    foreach ($seg in $segmentos) {
+        $x = [double]$seg.X
+        foreach ($k in $seg.T) {
+            $larg = if ($k.Count -ge 3) { [double]$k[2] } else { 1.0 }
+            $alt = if ($k.Count -ge 4) { [double]$k[3] } else { 1.0 }
+            if ($k[1]) {
+                $l = New-Object System.Windows.Forms.Label
+                $l.Location = New-Object System.Drawing.Point([int]($margem + $x * $u), [int]($topo + $seg.Y * $u))
+                $l.Size = New-Object System.Drawing.Size([int]($larg * $u - 4), [int]($alt * $u - 4))
+                $l.Text = $k[0]; $l.Font = if ($larg -le 1 -and $k[0].Length -ge 4) { $fontePequena } else { $fonteTecla }
+                $l.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+                $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White
+                $j.Controls.Add($l)
+                $mapa[$k[1]] = $l
+            }
+            $x += $larg
+        }
+    }
+
+    $yInfo = $topo + [int](6.25 * $u) + 16
+    $lblConta = New-Object System.Windows.Forms.Label
+    $lblConta.Location = New-Object System.Drawing.Point($margem, $yInfo); $lblConta.Size = New-Object System.Drawing.Size(260, 24)
+    $lblConta.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $lblUltima = New-Object System.Windows.Forms.Label
+    $lblUltima.Location = New-Object System.Drawing.Point(290, $yInfo); $lblUltima.Size = New-Object System.Drawing.Size(420, 24)
+    $lblUltima.Font = New-Object System.Drawing.Font($defaultFontFamily, 10)
+    $lblUltima.Text = "Última tecla: -"
+    $lblReset = New-Object System.Windows.Forms.Label   # Label (e não Button) para não roubar as setas e o Tab
+    $lblReset.Location = New-Object System.Drawing.Point((23 * $u + $margem - 120), ($yInfo - 4)); $lblReset.Size = New-Object System.Drawing.Size(120, 30)
+    $lblReset.Text = "Recomeçar"; $lblReset.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $lblReset.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $lblReset.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $j.Controls.AddRange(@($lblConta, $lblUltima, $lblReset))
+
+    $testadas = New-Object 'System.Collections.Generic.HashSet[string]'
+    $atualizarConta = { $lblConta.Text = "Testadas: $($testadas.Count) de $($mapa.Count)" }
+    & $atualizarConta
+    $lblReset.Add_Click({ $testadas.Clear(); foreach ($l in $mapa.Values) { $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White }; & $atualizarConta; $lblUltima.Text = "Última tecla: -" })
+
+    $idTecla = {
+        $vk = $filtro.Vk; $ext = $filtro.Estendida
+        switch ($vk) {
+            16 { if ($filtro.Scan -eq 0x36) { return '161' } else { return '160' } }
+            17 { if ($ext) { return '163' } else { return '162' } }
+            18 { if ($ext) { return '165' } else { return '164' } }
+            13 { if ($ext) { return '13E' } else { return '13' } }
+        }
+        if (-not $ext) {
+            # Teclado numérico com o Num Lock desligado manda códigos de navegação
+            $num = @{ 45 = '96'; 46 = '110'; 36 = '103'; 35 = '97'; 33 = '105'; 34 = '99'; 38 = '104'; 40 = '98'; 37 = '100'; 39 = '102'; 12 = '101' }
+            if ($num.ContainsKey($vk)) { return $num[$vk] }
+        }
+        return "$vk"
+    }
+    $j.Add_KeyDown({
+        param($s, $e)
+        $e.Handled = $true; $e.SuppressKeyPress = $true
+        $id = & $idTecla
+        $lblUltima.Text = "Última tecla: $($e.KeyCode) (código $($filtro.Vk))"
+        if ($mapa.ContainsKey($id)) {
+            $mapa[$id].BackColor = $corApertada; $mapa[$id].ForeColor = [System.Drawing.Color]::Black
+            if ($testadas.Add($id)) { & $atualizarConta }
+        }
+    })
+    $j.Add_KeyUp({
+        param($s, $e)
+        $e.Handled = $true; $e.SuppressKeyPress = $true
+        $id = & $idTecla
+        if ($id -eq '44') { $lblUltima.Text = "Última tecla: PrintScreen (código 44)" }  # PrtSc só avisa quando solta
+        if ($mapa.ContainsKey($id)) {
+            $mapa[$id].BackColor = $corTestada; $mapa[$id].ForeColor = [System.Drawing.Color]::Black
+            if ($testadas.Add($id)) { & $atualizarConta }
+        }
+    })
+
+    [System.Windows.Forms.Application]::AddMessageFilter($filtro)
+    Add-Log "Teste de teclado aberto."
+    try { [void]$j.ShowDialog((Get-JanelaDona)) }
+    finally { [System.Windows.Forms.Application]::RemoveMessageFilter($filtro) }
+    Add-Log "Teste de teclado: $($testadas.Count) de $($mapa.Count) teclas testadas." -Type "Info"
+    $j.Dispose()
+}
+
+# #############################################################################
+# # V112: TESTE DE DISCO (SMART detalhado + leitura da superfície)
+# # Nativo, sem programa de terceiros. Só LÊ o disco, nunca grava.
+# #############################################################################
+function Get-VidaSmart {
+    # Vida restante do SSD lida direto do SMART (o "Wear" do Windows vem 0 em quase todo SSD SATA).
+    # 231 = SSD Life Left (Kingston/Phison e outros), 177 = Wear Leveling (Samsung),
+    # 202 = Percent Lifetime Remain (Crucial/Micron), 233 = Media Wearout (Intel). Valor normalizado: 100 = novo.
+    param([int]$Numero)
+    try {
+        $dd = Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object { $_.Index -eq $Numero } | Select-Object -First 1
+        if (-not $dd -or -not $dd.PNPDeviceID) { return $null }
+        $pnp = "$($dd.PNPDeviceID)"
+        $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop |
+            Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+        if (-not $dados -or -not $dados.VendorSpecific) { return $null }
+        $v = $dados.VendorSpecific; $atuais = @{}
+        for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) { if ($v[$k]) { $atuais[[int]$v[$k]] = [int]$v[$k + 3] } }
+        foreach ($id in 231, 177, 202, 233) {
+            if ($atuais.ContainsKey($id) -and $atuais[$id] -ge 1 -and $atuais[$id] -le 100) { return @{ Vida = $atuais[$id]; Atributo = $id } }
+        }
+    } catch {}
+    return $null
+}
+
+function Get-SmartDisco {
+    param([int]$Numero)
+    $sb = New-Object System.Text.StringBuilder
+    function L([string]$t = "") { [void]$sb.AppendLine($t) }
+    $status = 'SEM DADOS'; $motivos = @()
+
+    $pd = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq "$Numero" } | Select-Object -First 1
+    if ($pd) {
+        L ("Modelo: {0}    Serial: {1}" -f $pd.FriendlyName, "$($pd.SerialNumber)".Trim())
+        L ("Tipo: {0}  |  Conexão: {1}  |  Tamanho: {2:N0} GB  |  Saúde pelo Windows: {3}" -f $pd.MediaType, $pd.BusType, ($pd.Size / 1GB), $pd.HealthStatus)
+        switch ("$($pd.HealthStatus)") { 'Healthy' { $status = 'BOM' } 'Warning' { $status = 'ATENÇÃO'; $motivos += 'o Windows marcou o disco com aviso' } 'Unhealthy' { $status = 'RUIM'; $motivos += 'o Windows marcou o disco como com defeito' } }
+        try {
+            $r = $pd | Get-StorageReliabilityCounter -ErrorAction Stop
+            $extra = @()
+            if ($r.Temperature) { $extra += "Temperatura $($r.Temperature)°C" }
+            if ($r.PowerOnHours) { $extra += "Ligado $($r.PowerOnHours) h" }
+            $vidaRestante = $null
+            if ("$($pd.MediaType)" -ne 'HDD') {
+                $vs = Get-VidaSmart -Numero $Numero
+                if ($vs) { $vidaRestante = $vs.Vida; $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%, SMART $($vs.Atributo))" }
+                elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($pd.BusType)" -eq 'NVMe')) { $vidaRestante = 100 - [int]$r.Wear; $extra += "Desgaste $($r.Wear)%" }
+            }
+            if ($r.ReadErrorsUncorrected) { $extra += "Erros de leitura não corrigidos $($r.ReadErrorsUncorrected)" }
+            if ($r.WriteErrorsUncorrected) { $extra += "Erros de gravação não corrigidos $($r.WriteErrorsUncorrected)" }
+            if ($extra.Count) { L ($extra -join '  |  ') }
+            if ($vidaRestante -ne $null -and $vidaRestante -le 10) { $motivos += "SSD com só $vidaRestante% de vida restante (troque logo)"; $status = 'RUIM' }
+            elseif ($vidaRestante -ne $null -and $vidaRestante -le 30) { $motivos += "SSD com $vidaRestante% de vida restante"; if ($status -eq 'BOM') { $status = 'ATENÇÃO' } }
+            if ($r.ReadErrorsUncorrected -gt 0) { $motivos += 'erros de leitura não corrigidos'; if ($status -eq 'BOM') { $status = 'ATENÇÃO' } }
+        } catch {}
+        L
+    }
+
+    $dados = $null; $limites = $null
+    $dd = Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Where-Object { $_.Index -eq $Numero } | Select-Object -First 1
+    if ($dd -and $dd.PNPDeviceID) {
+        $pnp = "$($dd.PNPDeviceID)"
+        $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction SilentlyContinue |
+            Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+        $limites = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictThresholds -ErrorAction SilentlyContinue |
+            Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+    }
+
+    if ($dados -and $dados.VendorSpecific) {
+        $nomes = @{ 1 = 'Taxa de erro de leitura'; 3 = 'Tempo para girar'; 4 = 'Partidas / paradas'; 5 = 'Setores realocados'; 7 = 'Taxa de erro de busca'
+                    9 = 'Horas ligado'; 10 = 'Falhas ao girar'; 12 = 'Vezes ligado'; 177 = 'Desgaste (SSD)'; 183 = 'Erros SATA (downshift)'; 184 = 'Erros ponta a ponta'
+                    187 = 'Erros não corrigidos'; 188 = 'Timeout de comando'; 190 = 'Temperatura do ar'; 192 = 'Desligamentos bruscos'; 193 = 'Ciclos da cabeça'
+                    194 = 'Temperatura'; 195 = 'ECC corrigidos'; 196 = 'Eventos de realocação'; 197 = 'Setores pendentes'; 198 = 'Setores incorrigíveis'
+                    199 = 'Erros CRC (cabo SATA)'; 202 = 'Vida restante (SSD)'; 231 = 'Vida restante (SSD)'; 232 = 'Reserva disponível'; 233 = 'Desgaste da mídia'
+                    241 = 'Total gravado'; 242 = 'Total lido' }
+        $criticos = @(5, 10, 184, 187, 196, 197, 198)
+        $lim = @{}
+        if ($limites -and $limites.VendorSpecific) {
+            $t = $limites.VendorSpecific
+            for ($k = 2; $k + 12 -le [Math]::Min($t.Length, 362); $k += 12) { if ($t[$k]) { $lim[[int]$t[$k]] = [int]$t[$k + 1] } }
+        }
+        L "ATRIBUTOS SMART           (* = importante para a saúde do disco)"
+        L ("  {0,3}  {1,-26} {2,5} {3,5} {4,6}  {5}" -f 'ID', 'Atributo', 'Atual', 'Pior', 'Limite', 'Valor bruto')
+        if ($status -eq 'SEM DADOS') { $status = 'BOM' }
+        $v = $dados.VendorSpecific
+        for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) {
+            $id = [int]$v[$k]; if ($id -eq 0) { continue }
+            $atual = [int]$v[$k + 3]; $pior = [int]$v[$k + 4]
+            $raw = [long]0; for ($b = 5; $b -ge 0; $b--) { $raw = $raw * 256 + [long]$v[$k + 5 + $b] }
+            if ($id -in 190, 194) { $raw = $raw -band 0xFF }
+            if ($id -eq 9) { $raw = $raw -band 0xFFFFFFFF }
+            $limite = if ($lim.ContainsKey($id)) { $lim[$id] } else { '' }
+            $nome = if ($nomes.ContainsKey($id)) { $nomes[$id] } else { "Atributo $id" }
+            $marca = if ($id -in $criticos) { '*' } else { ' ' }
+            L ("{0} {1,3}  {2,-26} {3,5} {4,5} {5,6}  {6}" -f $marca, $id, $nome, $atual, $pior, $limite, $raw)
+            if ($limite -ne '' -and [int]$limite -gt 0 -and $atual -le [int]$limite) { $status = 'RUIM'; $motivos += "$nome abaixo do limite do fabricante" }
+            if ($id -in 197, 198 -and $raw -gt 0) { $status = 'RUIM'; $motivos += "$raw $($nome.ToLower())" }
+            elseif ($id -in 5, 196, 187, 10, 184 -and $raw -gt 0) { if ($status -ne 'RUIM') { $status = 'ATENÇÃO' }; $motivos += "$raw $($nome.ToLower())" }
+            if ($id -eq 199 -and $raw -gt 0) { $motivos += "$raw erros CRC (troque o cabo SATA)" }
+        }
+    } else {
+        L "SMART detalhado não disponível para este disco (comum em NVMe e em HD por USB)."
+        L "A saúde acima vem do próprio Windows."
+    }
+    return @{ Texto = $sb.ToString(); Status = $status; Motivos = @($motivos | Select-Object -Unique) }
+}
+
+function Show-TesteDisco {
+    $discos = @(Get-Disk -ErrorAction SilentlyContinue | Sort-Object Number)
+    if ($discos.Count -eq 0) { Add-Log "Nenhum disco encontrado." -Type "Error"; return }
+    $fisicos = @{}
+    foreach ($p in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) { $fisicos["$($p.DeviceId)"] = $p }
+
+    $c = Get-CoresTema
+    $celulas = 480; $colunasGrade = 40; $tamCelula = 16
+    $corFaixa = @(
+        [System.Drawing.Color]::FromArgb(255, 205, 205, 205), [System.Drawing.Color]::FromArgb(255, 150, 150, 150),
+        [System.Drawing.Color]::FromArgb(255, 60, 170, 90), [System.Drawing.Color]::FromArgb(255, 240, 170, 40),
+        [System.Drawing.Color]::FromArgb(255, 230, 90, 40), [System.Drawing.Color]::FromArgb(255, 200, 0, 0),
+        [System.Drawing.Color]::FromArgb(255, 130, 70, 230))
+    $nomesFaixa = @('< 5 ms', '< 20 ms', '< 50 ms', '< 150 ms', '< 500 ms', '> 500 ms', 'Erro')
+
+    $w = New-JanelaAuxiliar -Titulo "Teste de Disco (SMART + superfície)" -Largura 700 -Altura 660
+    $w.StartPosition = "CenterScreen"
+
+    $lblDisco = New-Object System.Windows.Forms.Label
+    $lblDisco.Location = New-Object System.Drawing.Point(16, 17); $lblDisco.AutoSize = $true; $lblDisco.Text = "Disco:"
+    $cmb = New-Object System.Windows.Forms.ComboBox
+    $cmb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $cmb.Location = New-Object System.Drawing.Point(64, 13); $cmb.Size = New-Object System.Drawing.Size(620, 24)
+    foreach ($d in $discos) {
+        $p = $fisicos["$($d.Number)"]
+        $tipo = if ($p) { "$($p.MediaType)" -replace 'Unspecified', '?' } else { '?' }
+        $bus = if ($p) { "$($p.BusType)" } else { "$($d.BusType)" }
+        $sis = if ($d.IsSystem -or $d.IsBoot) { '  [Windows]' } else { '' }
+        [void]$cmb.Items.Add(("Disco {0}: {1}  ({2:N0} GB, {3}, {4}){5}" -f $d.Number, $d.FriendlyName, ($d.Size / 1GB), $tipo, $bus, $sis))
+    }
+
+    $lblSaude = New-Object System.Windows.Forms.Label
+    $lblSaude.Location = New-Object System.Drawing.Point(16, 46); $lblSaude.Size = New-Object System.Drawing.Size(668, 22)
+    $lblSaude.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+
+    $txt = New-Object System.Windows.Forms.TextBox
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Both"; $txt.WordWrap = $false
+    $txt.Font = New-Object System.Drawing.Font("Consolas", 8.5)
+    $txt.Location = New-Object System.Drawing.Point(16, 70); $txt.Size = New-Object System.Drawing.Size(668, 200)
+    $txt.BackColor = $c.LogFundo; $txt.ForeColor = $c.LogTexto
+
+    $btnRapido = New-BotaoJanela -Texto "Teste rápido (~1 a 2 min)" -X 16 -Y 280 -Largura 190 -Altura 32 -Destaque
+    $btnCompleto = New-BotaoJanela -Texto "Teste completo (lento)" -X 212 -Y 280 -Largura 170 -Altura 32
+    $btnParar = New-BotaoJanela -Texto "Parar" -X 388 -Y 280 -Largura 100 -Altura 32
+    $btnParar.Enabled = $false
+    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 554 -Y 280 -Largura 130 -Altura 32
+
+    $barra = New-Object System.Windows.Forms.ProgressBar
+    $barra.Location = New-Object System.Drawing.Point(16, 322); $barra.Size = New-Object System.Drawing.Size(668, 16); $barra.Maximum = $celulas
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Location = New-Object System.Drawing.Point(16, 342); $lblStatus.Size = New-Object System.Drawing.Size(668, 20)
+    $lblStatus.Text = "Teste de leitura da superfície: só LÊ o disco, não apaga nada. Pode usar em HD/SSD ligado por USB."
+
+    $pic = New-Object System.Windows.Forms.PictureBox
+    $pic.Location = New-Object System.Drawing.Point(30, 366)
+    $pic.Size = New-Object System.Drawing.Size(($colunasGrade * $tamCelula), ([math]::Ceiling($celulas / $colunasGrade) * $tamCelula))
+    $bmp = New-Object System.Drawing.Bitmap($pic.Width, $pic.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $pic.Image = $bmp
+
+    $legendas = @()
+    for ($f = 0; $f -lt 7; $f++) {
+        $amostra = New-Object System.Windows.Forms.Label
+        $amostra.Location = New-Object System.Drawing.Point((16 + $f * 96), 572); $amostra.Size = New-Object System.Drawing.Size(12, 12); $amostra.BackColor = $corFaixa[$f]
+        $texto = New-Object System.Windows.Forms.Label
+        $texto.Location = New-Object System.Drawing.Point((31 + $f * 96), 570); $texto.Size = New-Object System.Drawing.Size(80, 32)
+        $texto.Text = "$($nomesFaixa[$f])`n0"
+        $w.Controls.AddRange(@($amostra, $texto)); $legendas += $texto
+    }
+    $lblVeredito = New-Object System.Windows.Forms.Label
+    $lblVeredito.Location = New-Object System.Drawing.Point(16, 610); $lblVeredito.Size = New-Object System.Drawing.Size(560, 40)
+    $lblVeredito.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.5, [System.Drawing.FontStyle]::Bold)
+    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 584 -Y 616 -Largura 100
+    $btnFechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $w.Controls.AddRange(@($lblDisco, $cmb, $lblSaude, $txt, $btnRapido, $btnCompleto, $btnParar, $btnCopiar, $barra, $lblStatus, $pic, $lblVeredito, $btnFechar))
+
+    $estado = @{ Job = $null; Cont = (New-Object 'long[]' 7); Feitas = 0; Bytes = [double]0; Inicio = $null; Modo = ''; Disco = $null; Erro = ''; Smart = $null }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 400
+
+    $pintarCelula = {
+        param([int]$i, [System.Drawing.Color]$cor)
+        $x = ($i % $colunasGrade) * $tamCelula; $y = [math]::Floor($i / $colunasGrade) * $tamCelula
+        $pincel = New-Object System.Drawing.SolidBrush($cor)
+        $g.FillRectangle($pincel, $x, $y, ($tamCelula - 2), ($tamCelula - 2))
+        $pincel.Dispose()
+    }
+    $limparGrade = {
+        $g.Clear($c.Fundo)
+        for ($i = 0; $i -lt $celulas; $i++) { & $pintarCelula $i $c.Borda }
+        $pic.Invalidate()
+    }
+    $mostrarSmart = {
+        $d = $discos[$cmb.SelectedIndex]
+        $w.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try { $estado.Smart = Get-SmartDisco -Numero $d.Number } finally { $w.Cursor = [System.Windows.Forms.Cursors]::Default }
+        $txt.Text = $estado.Smart.Texto -replace "`r?`n", "`r`n"
+        $txt.Select(0, 0)
+        $st = $estado.Smart.Status
+        $lblSaude.Text = "Saúde (SMART): $st" + $(if ($estado.Smart.Motivos.Count) { "  -  " + ($estado.Smart.Motivos -join ', ') } else { '' })
+        $lblSaude.ForeColor = switch ($st) { 'BOM' { [System.Drawing.Color]::FromArgb(255, 60, 170, 90) } 'ATENÇÃO' { $c.Aviso } 'RUIM' { [System.Drawing.Color]::FromArgb(255, 220, 50, 50) } default { $c.Texto } }
+    }
+    $resumoSuperficie = {
+        $erros = $estado.Cont[6]; $lentos = $estado.Cont[5]; $medios = $estado.Cont[4]
+        if ($erros -gt 0) { return @("RUIM", "$erros blocos com ERRO de leitura (setores defeituosos). Faça backup e troque o disco.") }
+        if ($lentos -gt 5) { return @("ATENÇÃO", "$lentos blocos muito lentos (> 500 ms). Sinal de setores fracos.") }
+        if ($lentos -gt 0 -or $medios -gt 10) { return @("OK", "Sem erros. Alguns blocos lentos ($lentos > 500 ms, $medios < 500 ms); pode ser uso do Windows no momento.") }
+        return @("BOM", "Nenhum erro de leitura e nenhum bloco lento.")
+    }
+    $finalizar = {
+        param([string]$motivo)
+        $timer.Stop()
+        if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue; Remove-Job $estado.Job -Force -ErrorAction SilentlyContinue; $estado.Job = $null }
+        $btnRapido.Enabled = $true; $btnCompleto.Enabled = $true; $cmb.Enabled = $true; $btnParar.Enabled = $false
+        if ($estado.Erro) { $lblVeredito.Text = "Não foi possível testar: $($estado.Erro)"; $lblVeredito.ForeColor = $c.Aviso; Add-Log "Teste de disco: $($estado.Erro)" -Type "Error"; return }
+        $r = & $resumoSuperficie
+        $pref = if ($motivo -eq 'parado') { "Teste interrompido ($([math]::Floor($estado.Feitas * 100 / $celulas))%). " } else { "" }
+        $lblVeredito.Text = "Superfície: $($r[0]) - $pref$($r[1])"
+        $lblVeredito.ForeColor = switch ($r[0]) { 'RUIM' { [System.Drawing.Color]::FromArgb(255, 220, 50, 50) } 'ATENÇÃO' { $c.Aviso } default { [System.Drawing.Color]::FromArgb(255, 60, 170, 90) } }
+        $tipoLog = switch ($r[0]) { 'RUIM' { 'Error' } 'ATENÇÃO' { 'Warning' } default { 'Success' } }
+        Add-Log "Teste de disco $($estado.Modo) (Disco $($estado.Disco)): superfície $($r[0]), erros $($estado.Cont[6]), lentos $($estado.Cont[5]). SMART: $($estado.Smart.Status)." -Type $tipoLog
+    }
+
+    $timer.Add_Tick({
+        if (-not $estado.Job) { return }
+        foreach ($item in @(Receive-Job -Job $estado.Job -ErrorAction SilentlyContinue 2>&1)) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $estado.Erro = $item.Exception.Message; continue }
+            $s = "$item"
+            if ($s.StartsWith('C|')) {
+                $p = $s.Split('|')
+                $i = [int]$p[1]
+                $vals = @($p[2..($p.Count - 1)] | ForEach-Object { [double]::Parse($_, [System.Globalization.CultureInfo]::InvariantCulture) })
+                # vals: 0 maior tempo, 1 erros, 2..7 faixas de tempo, 8 blocos lidos, 9 bytes lidos
+                for ($f = 0; $f -lt 6; $f++) { $estado.Cont[$f] += [long]$vals[2 + $f] }
+                $estado.Cont[6] += [long]$vals[1]
+                $estado.Bytes += $vals[9]
+                $pior = if ($vals[1] -gt 0) { 6 } else { $m = 0; for ($f = 0; $f -lt 6; $f++) { if ($vals[2 + $f] -gt 0) { $m = $f } }; $m }
+                & $pintarCelula $i $corFaixa[$pior]
+                $estado.Feitas++
+            } elseif ($s.StartsWith('ERRO|')) { $estado.Erro = $s.Substring(5) }
+        }
+        $pic.Invalidate()
+        $barra.Value = [math]::Min($celulas, $estado.Feitas)
+        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "$($nomesFaixa[$f])`n$($estado.Cont[$f])" }
+        $seg = ((Get-Date) - $estado.Inicio).TotalSeconds
+        if ($estado.Feitas -gt 0 -and $seg -gt 0) {
+            $resta = [TimeSpan]::FromSeconds($seg * ($celulas - $estado.Feitas) / $estado.Feitas)
+            $lblStatus.Text = "{0}%  |  {1:N0} MB/s  |  falta cerca de {2}" -f [math]::Floor($estado.Feitas * 100 / $celulas), ($estado.Bytes / 1MB / $seg), $(if ($resta.TotalHours -ge 1) { "{0}h{1:00}min" -f [math]::Floor($resta.TotalHours), $resta.Minutes } else { "{0} min {1:00} s" -f $resta.Minutes, $resta.Seconds })
+        }
+        if ($estado.Erro -or ($estado.Job.State -in @('Completed', 'Failed', 'Stopped') -and -not $estado.Job.HasMoreData)) {
+            if ($estado.Feitas -ge $celulas) { $lblStatus.Text = "Concluído em {0}  |  média {1:N0} MB/s" -f $(if ($seg -ge 60) { "{0:N0} min" -f ($seg / 60) } else { "{0:N0} s" -f $seg }), ($estado.Bytes / 1MB / [math]::Max(1, $seg)) }
+            & $finalizar $(if ($estado.Feitas -ge $celulas) { 'fim' } else { 'parado' })
+        }
+    })
+
+    $leitura = {
+        param($numero, $tamanho, $modo, $celulas)
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class LeitorDisco {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string nome, uint acesso, uint compart, IntPtr seg, uint disp, uint flags, IntPtr modelo);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFilePointerEx(SafeFileHandle h, long dist, out long novo, uint metodo);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ReadFile(SafeFileHandle h, IntPtr buf, int n, out int lidos, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr VirtualAlloc(IntPtr end, UIntPtr tam, uint tipo, uint prot);
+    static IntPtr buffer = IntPtr.Zero;
+    public static int UltimoErro;
+    public static SafeFileHandle Abrir(int disco, int bloco) {
+        if (buffer == IntPtr.Zero) buffer = VirtualAlloc(IntPtr.Zero, (UIntPtr)(uint)bloco, 0x3000, 0x04);
+        // Somente leitura, sem cache do Windows (FILE_FLAG_NO_BUFFERING)
+        SafeFileHandle h = CreateFile(@"\\.\PhysicalDrive" + disco, 0x80000000, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero);
+        UltimoErro = Marshal.GetLastWin32Error();
+        return h;
+    }
+    static double Ler(SafeFileHandle h, long pos, int n) {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long novo; int lidos;
+        if (!SetFilePointerEx(h, pos, out novo, 0)) return -1;
+        if (!ReadFile(h, buffer, n, out lidos, IntPtr.Zero) || lidos != n) return -1;
+        return sw.Elapsed.TotalMilliseconds;
+    }
+    // Lê uma faixa do disco. amostras = 0 lê tudo; > 0 lê só alguns blocos espalhados.
+    // Devolve: 0 maior tempo, 1 erros, 2..7 faixas (<5, <20, <50, <150, <500, >=500 ms), 8 blocos, 9 bytes
+    public static double[] LerFaixa(SafeFileHandle h, long inicio, long fim, int bloco, int amostras) {
+        double[] r = new double[10];
+        long total = (fim - inicio) / bloco; if (total < 1) total = 1;
+        long passos = amostras > 0 ? Math.Min((long)amostras, total) : total;
+        for (long i = 0; i < passos; i++) {
+            long idx = amostras > 0 ? (i * total / passos) : i;
+            double ms = Ler(h, inicio + idx * bloco, bloco);
+            if (ms < 0) { r[1]++; continue; }
+            if (ms > r[0]) r[0] = ms;
+            int f = ms < 5 ? 2 : ms < 20 ? 3 : ms < 50 ? 4 : ms < 150 ? 5 : ms < 500 ? 6 : 7;
+            r[f]++; r[8]++; r[9] += bloco;
+        }
+        return r;
+    }
+}
+'@
+        $bloco = 131072   # 128 KB (256 setores), como os programas de teste de superfície
+        $h = [LeitorDisco]::Abrir($numero, $bloco)
+        if ($h.IsInvalid) { "ERRO|não consegui abrir o disco $numero (código $([LeitorDisco]::UltimoErro))."; return }
+        try {
+            $porCelula = [long]([math]::Floor($tamanho / $celulas / $bloco)) * $bloco
+            $ultimo = [long]([math]::Floor($tamanho / $bloco)) * $bloco
+            $amostras = if ($modo -eq 'rápido') { 8 } else { 0 }
+            for ($i = 0; $i -lt $celulas; $i++) {
+                $ini = $i * $porCelula
+                $fim = if ($i -eq $celulas - 1) { $ultimo } else { $ini + $porCelula }
+                $r = [LeitorDisco]::LerFaixa($h, $ini, $fim, $bloco, $amostras)
+                "C|$i|" + ($r -join '|')
+            }
+        } finally { $h.Close() }
+    }
+
+    $iniciar = {
+        param([string]$modo)
+        $d = $discos[$cmb.SelectedIndex]
+        if ($modo -eq 'completo') {
+            $tipo = "$($fisicos["$($d.Number)"].MediaType)"
+            $mbs = if ($tipo -eq 'SSD') { 400 } else { 100 }
+            $h = $d.Size / ($mbs * 1MB) / 3600
+            $est = if ($h -ge 1) { "cerca de {0:N1} horas" -f $h } else { "cerca de {0:N0} minutos" -f [math]::Max(1, $h * 60) }
+            if (-not (Confirm-Acao "O teste completo lê o disco inteiro ($('{0:N0}' -f ($d.Size / 1GB)) GB).`nEstimativa: $est (depende do disco e da conexão).`nNão grava nada no disco.`n`nComeçar?" "Teste completo")) { return }
+        }
+        $estado.Cont = New-Object 'long[]' 7; $estado.Feitas = 0; $estado.Bytes = [double]0; $estado.Erro = ''
+        $estado.Modo = $modo; $estado.Disco = $d.Number; $estado.Inicio = Get-Date
+        & $limparGrade
+        $barra.Value = 0; $lblVeredito.Text = ""; $lblStatus.Text = "Iniciando o teste $modo do Disco $($d.Number)..."
+        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "$($nomesFaixa[$f])`n0" }
+        $btnRapido.Enabled = $false; $btnCompleto.Enabled = $false; $cmb.Enabled = $false; $btnParar.Enabled = $true
+        $estado.Job = Start-Job -ScriptBlock $leitura -ArgumentList $d.Number, ([long]$d.Size), $modo, $celulas
+        Add-Log "Teste de disco $modo iniciado (Disco $($d.Number))."
+        $timer.Start()
+    }
+
+    $btnRapido.Add_Click({ & $iniciar 'rápido' })
+    $btnCompleto.Add_Click({ & $iniciar 'completo' })
+    $btnParar.Add_Click({ if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue } })
+    $btnCopiar.Add_Click({
+        $t = "TESTE DE DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`n$($lblSaude.Text)`r`n`r`n$($txt.Text)`r`n"
+        if ($lblVeredito.Text) { $t += "`r`n$($lblVeredito.Text)`r`n" + (($legendas | ForEach-Object { $_.Text -replace "`n", ': ' }) -join '  |  ') + "`r`n" }
+        [System.Windows.Forms.Clipboard]::SetText($t); Add-Log "Resultado do teste de disco copiado." -Type "Success"
+    })
+    $cmb.Add_SelectedIndexChanged({ & $mostrarSmart; & $limparGrade; $lblVeredito.Text = ""; $barra.Value = 0 })
+    $w.Add_FormClosing({
+        param($s, $e)
+        if ($estado.Job) {
+            if (-not (Confirm-Acao "O teste ainda está rodando. Parar e fechar?" "Teste de Disco")) { $e.Cancel = $true; return }
+            $timer.Stop(); Stop-Job $estado.Job -ErrorAction SilentlyContinue; Remove-Job $estado.Job -Force -ErrorAction SilentlyContinue; $estado.Job = $null
+        }
+    })
+
+    $sistema = 0; for ($k = 0; $k -lt $discos.Count; $k++) { if ($discos[$k].IsSystem -or $discos[$k].IsBoot) { $sistema = $k; break } }
+    $cmb.SelectedIndex = $sistema   # dispara o SMART e limpa a grade
+    Add-Log "Teste de disco aberto."
+    [void]$w.ShowDialog((Get-JanelaDona))
+    $timer.Dispose(); $g.Dispose(); $bmp.Dispose(); $w.Dispose()
 }
 
 # #############################################################################
@@ -1458,7 +2715,7 @@ $warnTextLight = [System.Drawing.Color]::FromArgb(255, 190, 90, 0)      # botõe
 
 # --- Configuracao Base do Formulario ---
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Ferramentas IDEIA INFORMÁTICA - V111"
+$form.Text = "Ferramentas IDEIA INFORMÁTICA - V112"
 $form.ClientSize = New-Object System.Drawing.Size(940, 700) # V111: Janela larga com log na lateral (altura ajustada no layout)
 $form.StartPosition = "CenterScreen"
 $form.TopMost = $false
@@ -1668,7 +2925,7 @@ function Set-Theme {
         Style-ButtonWithTheme $btn $btn.Text ($ToolTip.GetToolTip($btn)) $currentFont $btnBg $btnFg $btnBorder $btnHover $btnDown
     }
     # V111: Botões que mexem em segurança ficam com texto laranja
-    foreach ($btn in @($buttonSmb, $buttonDisableBitLocker)) { if ($btn -ne $null) { $btn.ForeColor = $warnFg } }
+    foreach ($btn in @($buttonSmb, $buttonDisableBitLocker, $buttonControleInteligente)) { if ($btn -ne $null) { $btn.ForeColor = $warnFg } }
     $script:currentTheme = $ThemeName
     $form.Refresh()
 }
@@ -1834,7 +3091,8 @@ $buttonLimparTemp    = New-BotaoFerramenta "Limpar Temporários" "Apaga arquivos
 $buttonResetWU       = New-BotaoFerramenta "Resetar Win Update" "Para os serviços do Windows Update, limpa o cache (SoftwareDistribution/catroot2) e inicia de novo." { Play-ClickSound; Start-ResetWindowsUpdate }
 $buttonTestarRede    = New-BotaoFerramenta "Testar Rede" "Testa IP, roteador, internet, DNS e navegação HTTPS e mostra o resultado no log." { Play-ClickSound; Start-TestarRede }
 $buttonRepararRede   = New-BotaoFerramenta "Reparar Rede" "Limpa DNS, renova IP e reseta Winsock e TCP/IP. Recomenda reiniciar depois." { Play-ClickSound; Start-RepararRede }
-$buttonBackupDrivers = New-BotaoFerramenta "Backup Drivers" "Exporta todos os drivers do PC para uma pasta (pendrive) antes de formatar." { Play-ClickSound; Start-BackupDrivers }
+$buttonControleInteligente = New-BotaoFerramenta "Desat. Ctrl. Inteligente" "Windows 11: desativa o Controle Inteligente de Aplicativos (Segurança do Windows), que bloqueia o Office e instaladores como o acesso remoto." { Play-ClickSound; Start-DesativarControleInteligente }
+$buttonBackupDrivers = New-BotaoFerramenta "Salvar/Voltar Drivers" "Abre o menu de drivers: exportar todos os drivers para uma pasta (pendrive) ou restaurar de um backup." { Play-ClickSound; Show-MenuDrivers }
 
 # ######################################
 # # V111: LAYOUT POR CATEGORIAS
@@ -1843,7 +3101,7 @@ $buttonBackupDrivers = New-BotaoFerramenta "Backup Drivers" "Exporta todos os dr
 # # a numeração e a posição são automáticas.
 # ######################################
 $Secoes = @(
-    @{ Titulo = "CONFIGURAÇÃO INICIAL";     Botoes = @($buttonRename, $buttonDesktopIcons, $buttonPower, $buttonFastStartup, $buttonDisableBitLocker) },
+    @{ Titulo = "CONFIGURAÇÃO INICIAL";     Botoes = @($buttonRename, $buttonDesktopIcons, $buttonPower, $buttonFastStartup, $buttonDisableBitLocker, $buttonControleInteligente) },
     @{ Titulo = "DIAGNÓSTICO E REPARO";     Botoes = @($buttonInfoPC, $buttonDriverDiag, $buttonBateria, $buttonRepararWindows, $buttonLimparTemp, $buttonResetWU) },
     @{ Titulo = "IMPRESSORA E REDE";        Botoes = @($buttonPrinter, $buttonSpooler, $buttonSmb, $buttonTestarRede, $buttonRepararRede) },
     @{ Titulo = "PROGRAMAS E INSTALAÇÃO";   Botoes = @($buttonNinite, $buttonDownloadOffice, $buttonOfficeShortcuts, $buttonNew, $buttonInstallWin11, $buttonBackupDrivers) }
@@ -2012,7 +3270,15 @@ if (Test-Path $robotPath) {
 # V111: Créditos ficam à esquerda, na mesma linha dos botões Sair/Reiniciar
 
 # --- Creditos ---
-$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(20, $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 30); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V111"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
+# --- V112: Botão "Mais Ferramentas" (abre o submenu com as ferramentas extras) ---
+$buttonMais = New-Object System.Windows.Forms.Button
+$buttonMais.Location = New-Object System.Drawing.Point($LayoutMargin, $ButtonY)
+$buttonMais.Size = New-Object System.Drawing.Size($ButtonWidth, 30)
+Style-ButtonWithTheme $buttonMais ("Mais Ferramentas  " + [char]0x25B8) "Pós-formatação, remover apps, data e hora, chave da BIOS, ponto de restauração, teste de disco, chkdsk, teste de tela e teclado, Wi-Fi." $buttonFont $accentColor ([System.Drawing.Color]::White) $accentColor ([System.Drawing.Color]::FromArgb(255, 0, 95, 170)) ([System.Drawing.Color]::FromArgb(255, 0, 80, 145))
+$buttonMais.Add_Click({ Play-ClickSound; Show-MaisFerramentas })
+$buttonMais.Visible = $false; $form.Controls.Add($buttonMais); $ControlsToAnimate.Add($buttonMais)
+
+$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(($LayoutMargin + $ButtonWidth + 16), $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 30); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V112"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
 $labelCredit.Visible = $false;
 # V111: Easter egg "Fuleiro" (5 cliques nos créditos) removido
 
