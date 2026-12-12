@@ -59,16 +59,18 @@ if ($Falhas.Count -gt 0) {
     Write-Host ("  (faltaram: {0})" -f ($Falhas -join ', ')) -ForegroundColor DarkGray
 }
 
-# 4. Ir para a pasta e executar a ferramenta
+# 4. Executar a ferramenta
+# (sem entrar na pasta: uma pasta aberta no PowerShell fica travada e a limpeza ao fechar nao consegue apaga-la)
 Write-Host "  Abrindo a ferramenta..." -ForegroundColor Green
-Set-Location $TempFolder
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $TempFolder "Ferramentas.ps1")
 $CodigoSaida = $LASTEXITCODE
 
 # 5. Se a ferramenta fechou antes da hora, mostrar ate onde ela chegou (para diagnostico)
 $LogInicio = Join-Path $TempFolder "inicio.log"
+# Ao fechar, a ferramenta apaga a propria pasta: se ela (ou o script) ja sumiu, fechou normalmente
+if (-not (Test-Path (Join-Path $TempFolder "Ferramentas.ps1"))) { return }
 if (Test-Path $LogInicio) {
-    $Linhas = @(Get-Content $LogInicio)
+    $Linhas = @(Get-Content $LogInicio -ErrorAction SilentlyContinue)
     $Ultima = "$($Linhas[-1])"
     if ($Ultima -match 'Elevacao recusada') {
         Write-Host "  Autorizacao negada. Rode de novo e clique em Sim." -ForegroundColor Yellow
@@ -77,13 +79,33 @@ if (Test-Path $LogInicio) {
     if ($Ultima -match 'Elevacao autorizada') {
         # A ferramenta reabriu como administrador (escondida): esperar ela avisar que abriu
         $Abriu = $false
+        $PidFerramenta = 0
         for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Milliseconds 500
-            $Linhas = @(Get-Content $LogInicio)
-            if ($Linhas -match 'Janela aberta') { $Abriu = $true; break }
+            $Linhas = @(Get-Content $LogInicio -ErrorAction SilentlyContinue)
+            $Aberta = @($Linhas -match 'Janela aberta')
+            if ($Aberta.Count -gt 0) {
+                if ("$($Aberta[-1])" -match 'PID (\d+)') { $PidFerramenta = [int]$Matches[1] }
+                $Abriu = $true; break
+            }
             if ($Linhas -match 'ERRO:') { break }
         }
-        if ($Abriu) { return }
+        if ($Abriu) {
+            # Minimiza este PowerShell enquanto a ferramenta estiver aberta e traz de volta quando ela fechar
+            if ($PidFerramenta -gt 0) {
+                $Console = [IntPtr]::Zero
+                try {
+                    if (-not ('IdeiaInicio.Console' -as [type])) {
+                        Add-Type -Namespace IdeiaInicio -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);' -ErrorAction Stop
+                    }
+                    $Console = [IdeiaInicio.Console]::GetConsoleWindow()
+                } catch {}
+                if ($Console -ne [IntPtr]::Zero) { [void][IdeiaInicio.Console]::ShowWindow($Console, 6) } # 6 = minimizar
+                while (Get-Process -Id $PidFerramenta -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+                if ($Console -ne [IntPtr]::Zero) { [void][IdeiaInicio.Console]::ShowWindow($Console, 9) } # 9 = restaurar
+            }
+            return
+        }
         $Ultima = "$($Linhas[-1])"
         $CodigoSaida = "desconhecido (processo como administrador)"
     }

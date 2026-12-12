@@ -3498,7 +3498,7 @@ $form.Add_Shown({
         }
     } catch {}
     try { $form.Activate() } catch {}
-    Write-Etapa "Janela aberta"
+    Write-Etapa ("Janela aberta | PID {0}" -f $PID) # o iniciar.ps1 usa o PID para saber quando a ferramenta fechou
     Hide-ConsoleWindow # V111: esconde o console assim que a janela aparece
 
     # V98: Easter Egg de Abertura Rara
