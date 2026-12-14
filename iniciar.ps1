@@ -33,6 +33,22 @@ $Arquivos = @(
 
 Write-Host ""
 Write-Host "  IDEIA INFORMATICA - Ferramentas" -ForegroundColor Cyan
+
+# 2b. Sempre a versao mais nova: o endereco ".../main" fica alguns minutos em cache depois de cada atualizacao.
+#     Pergunta ao GitHub qual e o ultimo commit e baixa por ele (endereco fixo, sem cache velho).
+#     Se a consulta falhar, usa ".../main" com um parametro novo a cada vez para furar o cache.
+$Versao = ""
+$Sufixo = "?t=" + [DateTime]::UtcNow.Ticks
+try {
+    $Sha = Invoke-RestMethod -Uri "https://api.github.com/repos/Rafaelbigodon/Ferramentas-TI/commits/main" -Headers @{ Accept = "application/vnd.github.sha" } -UserAgent "IdeiaInformatica" -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+    $Sha = "$Sha".Trim()
+    if ($Sha -match '^[0-9a-f]{40}$') {
+        $BaseUrl = "https://raw.githubusercontent.com/Rafaelbigodon/Ferramentas-TI/$Sha"
+        $Versao = $Sha.Substring(0, 7)
+        $Sufixo = ""
+    }
+} catch {}
+if ($Versao) { Write-Host "  Versao: $Versao" -ForegroundColor DarkGray } else { Write-Host "  Versao: mais recente da main" -ForegroundColor DarkGray }
 # 3. Baixar tudo para a pasta temporaria (mostra so a porcentagem, sem nomes de arquivo)
 $Falhas = @()
 $n = 0
@@ -40,7 +56,7 @@ foreach ($Arquivo in $Arquivos) {
     $n++
     $Destino = Join-Path $TempFolder $Arquivo
     try {
-        Invoke-WebRequest -Uri "$BaseUrl/$Arquivo" -OutFile $Destino -UseBasicParsing -ErrorAction Stop
+        Invoke-WebRequest -Uri "$BaseUrl/$Arquivo$Sufixo" -OutFile $Destino -UseBasicParsing -ErrorAction Stop
     } catch {
         $Falhas += $Arquivo
     }
