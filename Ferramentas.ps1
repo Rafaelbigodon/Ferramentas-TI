@@ -1902,6 +1902,86 @@ namespace IdeiaInfo.Neon {
             }
         }
     }
+
+    // Barra de rolagem fina no estilo neon para uma tabela (DataGridView), no lugar da barra branca do Windows.
+    // Roda com a rodinha do mouse, arrastando o puxador ou clicando no trilho; some quando tudo cabe na tabela.
+    public class Rolagem : Control {
+        DataGridView grade;
+        bool sobre, arrastando;
+        int yAgarre, primeiroAgarre, ultimoPrimeiro = -1;
+        public Rolagem() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Width = 8; Cursor = Cursors.Hand;
+        }
+        public DataGridView Grade {
+            get { return grade; }
+            set {
+                grade = value;
+                grade.ScrollBars = ScrollBars.None;
+                grade.MouseWheel += (s, e) => Rolar(-Math.Sign(e.Delta) * 3);
+                grade.RowsAdded += (s, e) => Invalidate();
+                grade.RowsRemoved += (s, e) => Invalidate();
+                // teclado (setas) também rola a tabela: redesenha quando a primeira linha visível muda
+                grade.Paint += (s, e) => { int p = Primeiro(); if (p != ultimoPrimeiro) { ultimoPrimeiro = p; Invalidate(); } };
+            }
+        }
+        int Total() { return grade == null ? 0 : grade.Rows.Count; }
+        int Visiveis() {
+            if (grade == null) return 0;
+            int alt = grade.RowTemplate.Height > 0 ? grade.RowTemplate.Height : 22;
+            int area = grade.ClientSize.Height - (grade.ColumnHeadersVisible ? grade.ColumnHeadersHeight : 0);
+            return Math.Max(1, area / alt);
+        }
+        int Primeiro() { try { return grade == null || grade.Rows.Count == 0 ? 0 : Math.Max(0, grade.FirstDisplayedScrollingRowIndex); } catch { return 0; } }
+        int MaxPrimeiro() { return Math.Max(0, Total() - Visiveis()); }
+        public void Rolar(int linhas) { IrPara(Primeiro() + linhas); }
+        void IrPara(int p) {
+            if (grade == null || Total() == 0) return;
+            p = Math.Max(0, Math.Min(MaxPrimeiro(), p));
+            try { grade.FirstDisplayedScrollingRowIndex = p; } catch { }
+            Invalidate();
+        }
+        RectangleF Puxador() {
+            int total = Total(), vis = Visiveis();
+            if (total <= vis) return RectangleF.Empty;
+            float h = Math.Max(24f, Height * (float)vis / total);
+            float y = (Height - h) * Primeiro() / Math.Max(1, MaxPrimeiro());
+            return new RectangleF(1, y, Width - 2, h);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.Clear(Paleta.FundoDoPai(this));
+            RectangleF p = Puxador();
+            if (p.IsEmpty) return;   // tudo cabe: sem barra
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float meio = Width / 2f;
+            using (GraphicsPath trilho = Paleta.Arredondado(new RectangleF(meio - 1.5f, 0, 3, Height - 1), 1.5f))
+            using (SolidBrush b = new SolidBrush(Paleta.Linha)) g.FillPath(b, trilho);
+            int a = (sobre || arrastando) ? 255 : 200;
+            using (GraphicsPath cheio = Paleta.Arredondado(p, (Width - 2) / 2f))
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(p.X, p.Y - 1, p.Width, p.Height + 2), Paleta.Alfa(Paleta.Ciano, a), Paleta.Alfa(Paleta.Magenta, a), 90f))
+                g.FillPath(b, cheio);
+        }
+        protected override void OnMouseEnter(EventArgs e) { sobre = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { sobre = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            RectangleF p = Puxador();
+            if (p.IsEmpty) return;
+            if (e.Y >= p.Top && e.Y <= p.Bottom) { arrastando = true; yAgarre = e.Y; primeiroAgarre = Primeiro(); Capture = true; }
+            else Rolar(e.Y < p.Top ? -Visiveis() : Visiveis());
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            if (arrastando) {
+                RectangleF p = Puxador();
+                float curso = Height - p.Height;
+                if (curso > 0) IrPara(primeiroAgarre + (int)Math.Round((e.Y - yAgarre) * MaxPrimeiro() / curso));
+            }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { arrastando = false; Capture = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnMouseWheel(MouseEventArgs e) { Rolar(-Math.Sign(e.Delta) * 3); base.OnMouseWheel(e); }
+    }
 }
 '@
 
@@ -3427,7 +3507,12 @@ function Show-TesteDisco {
         if ($col[1] -gt 0) { $gc.Width = $col[1] } else { $gc.AutoSizeMode = 'Fill' }
         if ($i -ge 3) { $gc.DefaultCellStyle.Alignment = 'MiddleRight'; $gc.HeaderCell.Style.Alignment = 'MiddleRight' }
     }
-    $cartaoAtrib.Controls.AddRange($legAtrib + @($grade))
+    # barra de rolagem neon (a do Windows fica branca e destoa no tema escuro)
+    $grade.Width = 450
+    $rolagemAtrib = New-Object IdeiaInfo.Neon.Rolagem
+    $rolagemAtrib.Location = New-Object System.Drawing.Point(462, 58); $rolagemAtrib.Size = New-Object System.Drawing.Size(8, 174)
+    $rolagemAtrib.Grade = $grade
+    $cartaoAtrib.Controls.AddRange($legAtrib + @($grade, $rolagemAtrib))
 
     # ---------- Coluna da direita: teste de superfície ----------
     $cartaoSup = New-Cartao -X 508 -Y 64 -Largura 476 -Altura 492 -Titulo 'Teste de superfície (só leitura)'
