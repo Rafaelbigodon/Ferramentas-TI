@@ -1148,40 +1148,68 @@ function Show-InfoPC {
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     try { $texto = Get-InfoPCTexto } finally { $form.Cursor = [System.Windows.Forms.Cursors]::Default }
 
-    $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = "Informações do PC - $env:COMPUTERNAME"
-    $dlg.ClientSize = New-Object System.Drawing.Size(760, 560)
-    $dlg.StartPosition = "CenterParent"
-    $dlg.BackColor = $form.BackColor; $dlg.ForeColor = $form.ForeColor
-    $dlg.MinimizeBox = $false
+    # V113: cada seção do relatório vira um cartão, em duas colunas; o texto puro continua para o "Copiar tudo"
+    $c = Get-CoresTema
+    $dlg = New-JanelaAuxiliar -Titulo "Informações do PC  ·  $env:COMPUTERNAME" -Largura 920 -Altura 640
+    $dlg.StartPosition = "CenterScreen"
+    $rolagem = New-Object System.Windows.Forms.Panel
+    $rolagem.Location = New-Object System.Drawing.Point(0, 0); $rolagem.Size = New-Object System.Drawing.Size(920, 586)
+    $rolagem.AutoScroll = $true; $rolagem.BackColor = $c.Fundo
 
-    $txt = New-Object System.Windows.Forms.TextBox
-    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Both"; $txt.WordWrap = $false
-    $txt.Font = New-Object System.Drawing.Font("Consolas", 9.5)
-    $txt.Location = New-Object System.Drawing.Point(12, 12)
-    $txt.Size = New-Object System.Drawing.Size(736, 494)
-    $txt.Anchor = "Top, Bottom, Left, Right"
-    $txt.BackColor = $script:logBox.BackColor; $txt.ForeColor = $script:logBox.ForeColor
-    $txt.Text = $texto -replace "`r?`n", "`r`n"
-    $dlg.Controls.Add($txt)
+    # separa o texto em seções: linha sem recuo = título; linhas com recuo = conteúdo
+    $secoes = New-Object System.Collections.ArrayList; $atual = $null
+    foreach ($linha in ($texto -split "`r?`n")) {
+        if ($linha -match '^\s*$' -or $linha -match '^=+$' -or $linha -like 'INFORMAÇÕES DO PC*') { continue }
+        if ($linha -notmatch '^\s') { $atual = @{ Titulo = $linha.Trim(); Linhas = New-Object System.Collections.ArrayList }; [void]$secoes.Add($atual); continue }
+        if ($atual -eq $null) { $atual = @{ Titulo = ''; Linhas = New-Object System.Collections.ArrayList }; [void]$secoes.Add($atual) }
+        [void]$atual.Linhas.Add($linha)
+    }
 
-    $btnCopiar = New-Object System.Windows.Forms.Button
-    $btnCopiar.Text = "Copiar tudo"; $btnCopiar.Size = New-Object System.Drawing.Size(120, 32)
-    $btnCopiar.Location = New-Object System.Drawing.Point(488, 516); $btnCopiar.Anchor = "Bottom, Right"
-    $btnCopiar.FlatStyle = "Flat"; $btnCopiar.BackColor = $accentColor; $btnCopiar.ForeColor = [System.Drawing.Color]::White
-    $btnCopiar.Add_Click({ [System.Windows.Forms.Clipboard]::SetText($txt.Text); Add-Log "Informações do PC copiadas." -Type "Success" })
-    $dlg.Controls.Add($btnCopiar)
+    $larg = 428; $alturaCol = @(12, 12); $xCol = @(16, 456)
+    $fonte = New-Object System.Drawing.Font($defaultFontFamily, 9)
+    $fonteChave = New-Object System.Drawing.Font($defaultFontFamily, 8.5)
+    foreach ($sec in $secoes) {
+        $k = New-Cartao -X 0 -Y 0 -Largura $larg -Altura 40 -Titulo $sec.Titulo
+        $y = 32
+        foreach ($l in $sec.Linhas) {
+            $t = $l.Trim()
+            $cor = if ($t -match '!!!|COM DEFEITO|vai falhar') { $c.Vermelho } elseif ($t -cmatch 'ATENÇÃO|Saúde: Aviso') { $c.Ambar } elseif ($t -match 'nenhum aviso de falha') { $c.Verde } else { $c.Texto }
+            $recuo = if ($l -match '^\s{5,}') { 14 } else { 0 }   # linhas de detalhe (ex.: temperatura do disco)
+            if ($t -match '^(.+?)\s+:\s(.*)$') {
+                # "Chave : valor" vira rótulo apagado + valor
+                $ch = New-RotuloNeon -Texto $Matches[1] -X 14 -Y $y -Largura 120 -Altura 18 -Apagado
+                $ch.Font = $fonteChave
+                $v = New-RotuloNeon -Texto $Matches[2] -X 136 -Y $y -Cor $cor
+                $v.Font = $fonte; $v.MaximumSize = New-Object System.Drawing.Size(($larg - 150), 0)
+                $k.Controls.AddRange(@($ch, $v)); $y += [math]::Max(20, $v.PreferredHeight + 3)
+            } else {
+                $v = New-RotuloNeon -Texto $t -X (14 + $recuo) -Y $y -Cor $(if ($recuo) { $c.Apagado } else { $cor })
+                $v.Font = $(if ($recuo) { $fonteChave } else { $fonte }); $v.MaximumSize = New-Object System.Drawing.Size(($larg - 28 - $recuo), 0)
+                $k.Controls.Add($v); $y += $v.PreferredHeight + 3
+            }
+        }
+        $k.Height = $y + 10
+        # vai para a coluna mais baixa
+        $col = if ($alturaCol[1] -lt $alturaCol[0]) { 1 } else { 0 }
+        $k.Location = New-Object System.Drawing.Point($xCol[$col], $alturaCol[$col])
+        $alturaCol[$col] += $k.Height + 10
+        $rolagem.Controls.Add($k)
+    }
+    # folga no fim da rolagem
+    $fim = New-Object System.Windows.Forms.Label; $fim.Size = New-Object System.Drawing.Size(1, 6); $fim.Location = New-Object System.Drawing.Point(0, ([math]::Max($alturaCol[0], $alturaCol[1])))
+    $rolagem.Controls.Add($fim)
+    $dlg.Controls.Add($rolagem)
 
-    $btnFechar = New-Object System.Windows.Forms.Button
-    $btnFechar.Text = "Fechar"; $btnFechar.Size = New-Object System.Drawing.Size(120, 32)
-    $btnFechar.Location = New-Object System.Drawing.Point(628, 516); $btnFechar.Anchor = "Bottom, Right"
-    $btnFechar.FlatStyle = "Flat"
+    $btnCopiar = New-BotaoJanela -Texto "Copiar tudo" -X 676 -Y 594 -Largura 120 -Altura 34 -Destaque
+    $btnCopiar.Add_Click({ [System.Windows.Forms.Clipboard]::SetText(($texto -replace "`r?`n", "`r`n")); Add-Log "Informações do PC copiadas." -Type "Success" })
+    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 804 -Y 594 -Largura 100 -Altura 34 -Fantasma
     $btnFechar.Add_Click({ $dlg.Close() })
-    $dlg.Controls.Add($btnFechar)
+    $dlg.Controls.AddRange(@($btnCopiar, $btnFechar))
 
     Add-Log "Informações do PC prontas." -Type "Success"
     if ($texto -match 'SMART: algum disco|COM DEFEITO|ATENÇÃO') { Add-Log "ATENÇÃO: algum disco está com problema de saúde!" -Type "Error" }
-    [void]$dlg.ShowDialog($form)
+    [void]$dlg.ShowDialog((Get-JanelaDona))
+    $fonte.Dispose(); $fonteChave.Dispose()
     $dlg.Dispose()
 }
 
@@ -1395,42 +1423,437 @@ function Get-JanelaDona {
     return $form
 }
 
-function Get-CoresTema {
-    if ($script:currentTheme -eq 'light') {
-        return @{ Fundo = $lightBackColor; Texto = $lightForeColor; Botao = $lightButtonBackColor; Borda = $lightButtonBorderColor
-                  Hover = $lightButtonMouseOverColor; Down = $lightButtonMouseDownColor; Secao = $accentTextLight; Aviso = $warnTextLight
-                  LogFundo = $lightLogBackColor; LogTexto = $lightLogForeColor }
+# #############################################################################
+# # V113: KIT VISUAL "NEON" (mesma linguagem visual do Cybergen Conecta)
+# #############################################################################
+# Peças desenhadas por código (nada de imagem para baixar): janela sem a barra branca do Windows,
+# botão neon, cartão com filete ciano/magenta, etiqueta de status com bolinha e barra de medida.
+# Compila uma vez só, na primeira janela secundária que abrir.
+$script:codigoNeon = @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+namespace IdeiaInfo.Neon {
+    public static class Paleta {
+        public static Color Fundo, Painel, Painel2, Linha, Texto, Apagado, Ciano, Magenta, Violeta, Verde, Ambar, Vermelho;
+        public static string FonteMono = "Consolas";
+        public static Color Alfa(Color c, int a) { return Color.FromArgb(Math.Max(0, Math.Min(255, a)), c.R, c.G, c.B); }
+        // Mistura duas cores (t = 0 -> a, t = 1 -> b). Usado onde o Windows não desenha transparência (texto).
+        public static Color Misturar(Color a, Color b, double t) {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+        public static GraphicsPath Arredondado(RectangleF r, float raio) {
+            GraphicsPath p = new GraphicsPath();
+            float d = Math.Min(raio * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0.5f) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+        // Filete neon horizontal: transparente -> ciano -> magenta -> transparente
+        public static void Filete(Graphics g, float x1, float x2, float y, int opacidade) {
+            if (x2 - x1 < 4) return;
+            RectangleF r = new RectangleF(x1, y, x2 - x1, 1);
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(x1 - 1, y, x2 - x1 + 2, 1), Color.Black, Color.Black, 0f)) {
+                ColorBlend cb = new ColorBlend(4);
+                cb.Colors = new Color[] { Alfa(Ciano, 0), Alfa(Ciano, opacidade), Alfa(Magenta, opacidade), Alfa(Magenta, 0) };
+                cb.Positions = new float[] { 0f, 0.3f, 0.7f, 1f };
+                b.InterpolationColors = cb;
+                g.FillRectangle(b, r);
+            }
+        }
+        public static Color FundoDoPai(Control c) {
+            Control p = c.Parent;
+            while (p != null && p.BackColor.A < 255) p = p.Parent;
+            return p != null ? p.BackColor : Fundo;
+        }
     }
-    return @{ Fundo = $darkBackColor; Texto = $darkForeColor; Botao = $darkButtonBackColor; Borda = $darkButtonBorderColor
-              Hover = $darkButtonMouseOverColor; Down = $darkButtonMouseDownColor; Secao = $accentTextDark; Aviso = $warnTextDark
-              LogFundo = $darkLogBackColor; LogTexto = $darkLogForeColor }
+
+    // Janela sem a barra de título do Windows: topo próprio com a marca, o título e o X.
+    // Os controles colocados pelo código antigo (posições fixas) descem sozinhos para baixo do topo.
+    public class Janela : Form {
+        public const int Topo = 42;
+        Rectangle rFechar;
+        bool sobreFechar, deslocado;
+        public Janela() {
+            FormBorderStyle = FormBorderStyle.None;
+            DoubleBuffered = true;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            SetStyle(ControlStyles.ResizeRedraw, true);
+        }
+        protected override CreateParams CreateParams {
+            get { CreateParams cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; } // sombra
+        }
+        protected override void OnLoad(EventArgs e) {
+            if (!deslocado) {
+                deslocado = true;
+                SuspendLayout();
+                foreach (Control c in Controls) c.Top += Topo;
+                ClientSize = new Size(ClientSize.Width, ClientSize.Height + Topo);
+                ResumeLayout();
+                if (StartPosition == FormStartPosition.CenterParent && Owner != null) CenterToParent();
+                else if (StartPosition == FormStartPosition.CenterScreen || StartPosition == FormStartPosition.CenterParent) CenterToScreen();
+                Estilizar(this);
+            }
+            base.OnLoad(e);
+        }
+        // Caixas de seleção, de texto e listas no escuro (senão ficam brancas, do jeito do Windows)
+        static void Estilizar(Control pai) {
+            foreach (Control c in pai.Controls) {
+                if (c is ComboBox) {
+                    ComboBox cb = (ComboBox)c;
+                    cb.FlatStyle = FlatStyle.Flat; cb.BackColor = Paleta.Painel2; cb.ForeColor = Paleta.Texto;
+                    cb.DrawMode = DrawMode.OwnerDrawFixed; cb.ItemHeight = Math.Max(cb.ItemHeight, 18);
+                    cb.DrawItem += DesenharItem;
+                    PintorCombo.Ligar(cb);
+                }
+                else if (c is TextBox) { TextBox t = (TextBox)c; t.BorderStyle = BorderStyle.FixedSingle; t.BackColor = Paleta.Painel2; t.ForeColor = Paleta.Texto; }
+                else if (c is ListBox) { ListBox l = (ListBox)c; l.BorderStyle = BorderStyle.None; l.BackColor = Paleta.Painel2; l.ForeColor = Paleta.Texto; }
+                if (c.HasChildren) Estilizar(c);
+            }
+        }
+        static void DesenharItem(object s, DrawItemEventArgs e) {
+            ComboBox cb = (ComboBox)s;
+            if (e.Index < 0) return;
+            bool edicao = (e.State & DrawItemState.ComboBoxEdit) != 0;
+            bool sel = (e.State & DrawItemState.Selected) != 0 && !edicao;
+            Color fundo = sel ? Paleta.Misturar(Paleta.Painel2, Paleta.Ciano, 0.22) : Paleta.Painel2;
+            using (SolidBrush b = new SolidBrush(fundo)) e.Graphics.FillRectangle(b, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, cb.GetItemText(cb.Items[e.Index]), cb.Font,
+                new Rectangle(e.Bounds.X + 4, e.Bounds.Y, e.Bounds.Width - 6, e.Bounds.Height),
+                cb.Enabled ? Paleta.Texto : Paleta.Apagado, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int w = ClientSize.Width, h = ClientSize.Height;
+            using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(0, 0, w, Topo), Paleta.Painel2, Paleta.Fundo, 90f)) g.FillRectangle(b, 0, 0, w, Topo);
+            using (Pen p = new Pen(Paleta.Linha)) g.DrawLine(p, 0, Topo - 1, w, Topo - 1);
+            Paleta.Filete(g, 0, w * 0.6f, Topo - 1, 150);
+            // marca: losango + IDEIA (mono) + título
+            PointF[] los = { new PointF(18, 14), new PointF(24, 20), new PointF(18, 26), new PointF(12, 20) };
+            using (SolidBrush b = new SolidBrush(Paleta.Alfa(Paleta.Ciano, 70))) g.FillEllipse(b, 9, 11, 18, 18);
+            using (SolidBrush b = new SolidBrush(Paleta.Ciano)) g.FillPolygon(b, los);
+            using (Font fm = new Font(Paleta.FonteMono, 10f, FontStyle.Bold))
+            using (Font ft = new Font("Segoe UI Semibold", 10f)) {
+                Size sm = TextRenderer.MeasureText(g, "IDEIA", fm, Size.Empty, TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, "IDEIA", fm, new Point(32, 13), Paleta.Ciano, TextFormatFlags.NoPadding);
+                int x = 32 + sm.Width + 8;
+                using (SolidBrush b = new SolidBrush(Paleta.Magenta)) g.FillEllipse(b, x, 19, 4, 4);
+                TextRenderer.DrawText(g, Text, ft, new Rectangle(x + 12, 0, w - x - 70, Topo - 1), Paleta.Texto,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            }
+            // fechar
+            rFechar = new Rectangle(w - 46, 0, 46, Topo - 1);
+            if (sobreFechar) using (SolidBrush b = new SolidBrush(Paleta.Vermelho)) g.FillRectangle(b, rFechar);
+            using (Pen p = new Pen(sobreFechar ? Color.White : Paleta.Apagado, 1.6f)) {
+                int cx = rFechar.X + rFechar.Width / 2, cy = Topo / 2;
+                g.DrawLine(p, cx - 5, cy - 5, cx + 5, cy + 5); g.DrawLine(p, cx + 5, cy - 5, cx - 5, cy + 5);
+            }
+            // borda neon da janela
+            using (Pen p = new Pen(Paleta.Alfa(Paleta.Ciano, 80))) g.DrawRectangle(p, 0, 0, w - 1, h - 1);
+        }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            bool s = rFechar.Contains(e.Location);
+            if (s != sobreFechar) { sobreFechar = s; Invalidate(rFechar); }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) {
+            if (sobreFechar) { sobreFechar = false; Invalidate(rFechar); }
+            base.OnMouseLeave(e);
+        }
+        protected override void OnMouseClick(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && rFechar.Contains(e.Location)) { Close(); return; }
+            base.OnMouseClick(e);
+        }
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg == 0x84 && m.Result.ToInt64() == 1) { // WM_NCHITTEST: arrastar pelo topo
+                long lp = m.LParam.ToInt64();
+                Point p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                if (p.Y < Topo && !rFechar.Contains(p)) m.Result = (IntPtr)2; // HTCAPTION
+            }
+        }
+    }
+
+    // Pinta a borda e a setinha da caixa de seleção por cima do desenho do Windows
+    public class PintorCombo : NativeWindow {
+        static System.Collections.Generic.List<PintorCombo> vivos = new System.Collections.Generic.List<PintorCombo>();
+        ComboBox cb;
+        public static void Ligar(ComboBox c) {
+            PintorCombo p = new PintorCombo(); p.cb = c; vivos.Add(p);
+            if (c.IsHandleCreated) p.AssignHandle(c.Handle);
+            c.HandleCreated += delegate { p.ReleaseHandle(); p.AssignHandle(c.Handle); };
+            c.Disposed += delegate { p.ReleaseHandle(); vivos.Remove(p); };
+            c.GotFocus += delegate { c.Invalidate(); };
+            c.LostFocus += delegate { c.Invalidate(); };
+        }
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg == 0x0F && cb != null && !cb.IsDisposed) {
+                using (Graphics g = cb.CreateGraphics()) {
+                    int la = SystemInformation.VerticalScrollBarWidth;
+                    Rectangle seta = new Rectangle(cb.Width - la - 1, 1, la, cb.Height - 2);
+                    using (SolidBrush b = new SolidBrush(Paleta.Painel2)) g.FillRectangle(b, seta);
+                    using (Pen p = new Pen(cb.Focused ? Paleta.Ciano : Paleta.Linha)) g.DrawRectangle(p, 0, 0, cb.Width - 1, cb.Height - 1);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    int cx = seta.X + seta.Width / 2, cy = cb.Height / 2;
+                    using (Pen p = new Pen(cb.Enabled ? Paleta.Ciano : Paleta.Apagado, 1.6f))
+                        g.DrawLines(p, new Point[] { new Point(cx - 4, cy - 2), new Point(cx, cy + 2), new Point(cx + 4, cy - 2) });
+                }
+            }
+        }
+    }
+
+    public enum EstiloBotao { Contorno, Principal, Fantasma }
+
+    // Botão neon. No estilo Contorno a cor do destaque é a ForeColor (ciano normal, âmbar nos de risco).
+    public class Botao : Button {
+        EstiloBotao estilo = EstiloBotao.Contorno;
+        bool sobre, apertado;
+        public EstiloBotao Estilo { get { return estilo; } set { estilo = value; Invalidate(); } }
+        public Botao() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            ForeColor = Paleta.Ciano;
+        }
+        protected override void OnMouseEnter(EventArgs e) { sobre = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { sobre = false; apertado = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { apertado = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { apertado = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            Color fundo = Paleta.FundoDoPai(this);
+            g.Clear(fundo);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool ativo = Enabled;
+            bool quente = sobre && ativo;
+            int dy = (apertado && ativo) ? 1 : 0;
+            RectangleF r = new RectangleF(0.5f, 0.5f + dy, Width - 1.5f, Height - 1.5f - dy);
+            Color corTexto;
+            using (GraphicsPath path = Paleta.Arredondado(r, 9)) {
+                if (estilo == EstiloBotao.Principal) {
+                    Color c1 = quente ? Color.FromArgb(0, 207, 238) : Color.FromArgb(0, 184, 212);
+                    Color c2 = quente ? Color.FromArgb(138, 80, 255) : Paleta.Violeta;
+                    if (!ativo) { c1 = Paleta.Misturar(fundo, c1, 0.35); c2 = Paleta.Misturar(fundo, c2, 0.35); }
+                    using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, 0, Width, Height), c1, c2, 20f)) g.FillPath(b, path);
+                    if (quente) using (Pen p = new Pen(Paleta.Alfa(Color.White, 90), 1f)) g.DrawPath(p, path);
+                    corTexto = ativo ? Color.White : Paleta.Misturar(fundo, Color.White, 0.5);
+                } else if (estilo == EstiloBotao.Fantasma) {
+                    if (quente) using (SolidBrush b = new SolidBrush(Paleta.Alfa(Paleta.Texto, 18))) g.FillPath(b, path);
+                    corTexto = quente ? Paleta.Texto : Paleta.Apagado;
+                    if (!ativo) corTexto = Paleta.Misturar(fundo, Paleta.Apagado, 0.5);
+                } else {
+                    Color acc = ForeColor;
+                    if (!ativo) acc = Paleta.Misturar(fundo, acc, 0.4);
+                    using (SolidBrush b = new SolidBrush(Paleta.Alfa(acc, quente ? 40 : 16))) g.FillPath(b, path);
+                    using (Pen p = new Pen(Paleta.Alfa(acc, quente ? 230 : 120), 1f)) g.DrawPath(p, path);
+                    corTexto = quente ? Paleta.Misturar(acc, Color.White, 0.25) : acc;
+                }
+            }
+            Rectangle rt = new Rectangle(4, dy, Width - 8, Height);
+            TextRenderer.DrawText(g, Text, Font, rt, corTexto,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    // Cartão: painel arredondado com filete neon no topo e título pequeno em maiúsculas.
+    public class Cartao : Panel {
+        string titulo = "";
+        public string Titulo { get { return titulo; } set { titulo = value ?? ""; Invalidate(); } }
+        public Cartao() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Paleta.Painel;
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.Clear(Paleta.FundoDoPai(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = Paleta.Arredondado(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 12)) {
+                using (SolidBrush b = new SolidBrush(BackColor)) g.FillPath(b, path);
+                using (Pen p = new Pen(Paleta.Linha)) g.DrawPath(p, path);
+            }
+            Paleta.Filete(g, 18, Width - 18, 0, 180);
+            if (titulo.Length > 0)
+                using (Font f = new Font(Paleta.FonteMono, 8f, FontStyle.Bold))
+                    TextRenderer.DrawText(g, titulo.ToUpper(), f, new Point(14, 10), Paleta.Apagado, TextFormatFlags.NoPadding);
+        }
+    }
+
+    // Etiqueta de status: pílula com bolinha brilhante (verde = bom, âmbar = atenção, vermelho = ruim).
+    public class Etiqueta : Control {
+        Color cor = Color.Gray;
+        public Color Cor { get { return cor; } set { cor = value; Invalidate(); } }
+        public Etiqueta() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            cor = Paleta.Apagado;
+        }
+        protected override void OnTextChanged(EventArgs e) { Ajustar(); Invalidate(); base.OnTextChanged(e); }
+        protected override void OnFontChanged(EventArgs e) { Ajustar(); base.OnFontChanged(e); }
+        void Ajustar() {
+            Size s = TextRenderer.MeasureText(Text ?? "", Font, Size.Empty, TextFormatFlags.NoPadding);
+            Width = s.Width + Height + 22;
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.Clear(Paleta.FundoDoPai(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath path = Paleta.Arredondado(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Height / 2f)) {
+                using (SolidBrush b = new SolidBrush(Paleta.Alfa(cor, 30))) g.FillPath(b, path);
+                using (Pen p = new Pen(Paleta.Alfa(cor, 120))) g.DrawPath(p, path);
+            }
+            float d = Height * 0.32f, cx = Height * 0.55f, cy = Height / 2f;
+            using (SolidBrush b = new SolidBrush(Paleta.Alfa(cor, 70))) g.FillEllipse(b, cx - d, cy - d, d * 2, d * 2);
+            using (SolidBrush b = new SolidBrush(cor)) g.FillEllipse(b, cx - d / 2, cy - d / 2, d, d);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle((int)(cx + d + 4), 0, Width, Height), cor,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
+    // Barra de medida com degradê e, opcionalmente, uma marca (ex.: limite do SATA).
+    public class Barra : Control {
+        double valor, maximo = 100, marca = -1;
+        Color cor = Color.Cyan, cor2 = Color.Empty;
+        public double Valor { get { return valor; } set { valor = value; Invalidate(); } }
+        public double Maximo { get { return maximo; } set { maximo = value; Invalidate(); } }
+        public double Marca { get { return marca; } set { marca = value; Invalidate(); } }
+        public Color Cor { get { return cor; } set { cor = value; Invalidate(); } }
+        public Color Cor2 { get { return cor2; } set { cor2 = value; Invalidate(); } }
+        public Barra() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            cor = Paleta.Ciano;
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.Clear(Paleta.FundoDoPai(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float raio = Height / 2f;
+            using (GraphicsPath trilho = Paleta.Arredondado(new RectangleF(0, 0, Width - 1, Height - 1), raio))
+            using (SolidBrush b = new SolidBrush(Paleta.Alfa(Paleta.Linha, 255))) g.FillPath(b, trilho);
+            if (maximo > 0 && valor > 0) {
+                float w = (float)Math.Min(Width - 1, (Width - 1) * valor / maximo);
+                if (w >= 2) {
+                    Color c2 = cor2.IsEmpty ? Paleta.Misturar(cor, Color.White, 0.35) : cor2;
+                    using (GraphicsPath cheio = Paleta.Arredondado(new RectangleF(0, 0, Math.Max(w, Height), Height - 1), raio))
+                    using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, 0, Math.Max(w, Height) + 1, Height), cor, c2, 0f))
+                        g.FillPath(b, cheio);
+                }
+            }
+            if (marca > 0 && maximo > 0 && marca < maximo) {
+                float x = (float)((Width - 1) * marca / maximo);
+                using (Pen p = new Pen(Paleta.Texto, 2f)) g.DrawLine(p, x, -1, x, Height);
+            }
+        }
+    }
+}
+'@
+
+function Initialize-Neon {
+    # Compila o kit na primeira vez e acerta a paleta conforme o tema (escuro = igual ao Conecta)
+    if (-not ('IdeiaInfo.Neon.Janela' -as [type])) {
+        Add-Type -TypeDefinition $script:codigoNeon -ReferencedAssemblies System.Windows.Forms, System.Drawing -ErrorAction Stop
+    }
+    $P = [IdeiaInfo.Neon.Paleta]
+    $rgb = { param($h) [System.Drawing.ColorTranslator]::FromHtml($h) }
+    if ($script:currentTheme -eq 'light') {
+        $P::Fundo = & $rgb '#eef1f8'; $P::Painel = & $rgb '#ffffff'; $P::Painel2 = & $rgb '#f7f9fd'; $P::Linha = & $rgb '#d3d9e8'
+        $P::Texto = & $rgb '#18203a'; $P::Apagado = & $rgb '#5f6b8a'; $P::Ciano = & $rgb '#0089ad'; $P::Magenta = & $rgb '#c0189e'
+        $P::Violeta = & $rgb '#6a2fe0'; $P::Verde = & $rgb '#0b9a5f'; $P::Ambar = & $rgb '#c26f00'; $P::Vermelho = & $rgb '#d02848'
+    } else {
+        $P::Fundo = & $rgb '#070912'; $P::Painel = & $rgb '#0d1120'; $P::Painel2 = & $rgb '#0b0f1d'; $P::Linha = & $rgb '#1e2848'
+        $P::Texto = & $rgb '#dfe8f7'; $P::Apagado = & $rgb '#7f8fb0'; $P::Ciano = & $rgb '#00e5ff'; $P::Magenta = & $rgb '#ff2bd6'
+        $P::Violeta = & $rgb '#7a3cff'; $P::Verde = & $rgb '#00ffa6'; $P::Ambar = & $rgb '#ffb020'; $P::Vermelho = & $rgb '#ff3b5c'
+    }
+    if (-not $script:fonteMonoNeon) {
+        $script:fonteMonoNeon = if ([System.Drawing.FontFamily]::Families | Where-Object { $_.Name -eq 'Cascadia Mono' }) { 'Cascadia Mono' } else { 'Consolas' }
+    }
+    $P::FonteMono = $script:fonteMonoNeon
+}
+
+function Get-CoresTema {
+    # V113: as janelas secundárias usam a paleta neon (a janela principal continua com o tema dela)
+    Initialize-Neon
+    $P = [IdeiaInfo.Neon.Paleta]
+    $mistura = { param($a, $b, $t) [IdeiaInfo.Neon.Paleta]::Misturar($a, $b, $t) }
+    return @{ Fundo = $P::Fundo; Texto = $P::Texto; Botao = $P::Painel; Borda = $P::Linha
+              Hover = (& $mistura $P::Painel $P::Ciano 0.12); Down = (& $mistura $P::Painel $P::Ciano 0.22)
+              Secao = $P::Ciano; Aviso = $P::Ambar; LogFundo = $P::Painel; LogTexto = $P::Texto
+              Painel = $P::Painel; Painel2 = $P::Painel2; Linha = $P::Linha; Apagado = $P::Apagado
+              Ciano = $P::Ciano; Magenta = $P::Magenta; Violeta = $P::Violeta; Verde = $P::Verde; Ambar = $P::Ambar; Vermelho = $P::Vermelho
+              Mono = $P::FonteMono }
 }
 
 function New-JanelaAuxiliar {
+    # V113: janela neon (topo próprio, sem a barra branca do Windows). Os controles descem sozinhos para baixo do topo.
     param([string]$Titulo, [int]$Largura, [int]$Altura)
     $c = Get-CoresTema
-    $j = New-Object System.Windows.Forms.Form
+    $j = New-Object IdeiaInfo.Neon.Janela
     $j.Text = $Titulo
     $j.ClientSize = New-Object System.Drawing.Size($Largura, $Altura)
-    $j.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-    $j.MaximizeBox = $false; $j.MinimizeBox = $false; $j.ShowInTaskbar = $false
-    $j.StartPosition = "CenterParent"
     $j.BackColor = $c.Fundo; $j.ForeColor = $c.Texto; $j.Font = $defaultFont
     return $j
 }
 
 function New-BotaoJanela {
-    param([string]$Texto, [int]$X, [int]$Y, [int]$Largura = 120, [int]$Altura = 30, [switch]$Destaque)
+    param([string]$Texto, [int]$X, [int]$Y, [int]$Largura = 120, [int]$Altura = 30, [switch]$Destaque, [switch]$Fantasma)
     $c = Get-CoresTema
-    $b = New-Object System.Windows.Forms.Button
+    $b = New-Object IdeiaInfo.Neon.Botao
     $b.Location = New-Object System.Drawing.Point($X, $Y)
-    $b.Size = New-Object System.Drawing.Size($Largura, $Altura)
-    Style-ButtonWithTheme $b $Texto "" $defaultFont $c.Botao $c.Texto $c.Borda $c.Hover $c.Down
-    if ($Destaque) {
-        $b.BackColor = $accentColor; $b.ForeColor = [System.Drawing.Color]::White
-        $b.FlatAppearance.BorderColor = $accentColor; $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 0, 95, 170)
-    }
+    $b.Size = New-Object System.Drawing.Size($Largura, [math]::Max($Altura, 32))
+    $b.Text = $Texto
+    $b.Font = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold)
+    $b.ForeColor = $c.Ciano
+    if ($Destaque) { $b.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Principal }
+    elseif ($Fantasma) { $b.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Fantasma }
     return $b
+}
+
+function Set-TituloEscuro {
+    # Deixa escura a barra de título padrão do Windows (janelas que não usam a Janela neon)
+    param([IntPtr]$Handle)
+    try {
+        if (-not ('IdeiaInfo.Dwm' -as [type])) {
+            Add-Type -Namespace IdeiaInfo -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);'
+        }
+        $um = 1
+        if ([IdeiaInfo.Dwm]::DwmSetWindowAttribute($Handle, 20, [ref]$um, 4) -ne 0) { [void][IdeiaInfo.Dwm]::DwmSetWindowAttribute($Handle, 19, [ref]$um, 4) }
+    } catch {}
+}
+
+function New-Cartao {
+    param([int]$X, [int]$Y, [int]$Largura, [int]$Altura, [string]$Titulo = '')
+    [void](Get-CoresTema)
+    $k = New-Object IdeiaInfo.Neon.Cartao
+    $k.Location = New-Object System.Drawing.Point($X, $Y); $k.Size = New-Object System.Drawing.Size($Largura, $Altura)
+    $k.Titulo = $Titulo
+    return $k
+}
+
+function New-RotuloNeon {
+    # Texto simples dentro de janelas/cartões. -Mono = fonte de código; -Apagado = cinza azulado.
+    param([string]$Texto, [int]$X, [int]$Y, [int]$Largura = 0, [int]$Altura = 0, [float]$Tamanho = 9,
+          [switch]$Negrito, [switch]$Mono, [switch]$Apagado, [System.Drawing.Color]$Cor = [System.Drawing.Color]::Empty)
+    $c = Get-CoresTema
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $Texto; $l.BackColor = [System.Drawing.Color]::Transparent
+    $l.Location = New-Object System.Drawing.Point($X, $Y)
+    if ($Largura -gt 0) { $l.Size = New-Object System.Drawing.Size($Largura, $(if ($Altura -gt 0) { $Altura } else { [int]($Tamanho * 2.2) + 4 })) } else { $l.AutoSize = $true }
+    $familia = if ($Mono) { $c.Mono } else { $defaultFontFamily }
+    $l.Font = New-Object System.Drawing.Font($familia, $Tamanho, $(if ($Negrito) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular }))
+    $l.ForeColor = if (-not $Cor.IsEmpty) { $Cor } elseif ($Apagado) { $c.Apagado } else { $c.Texto }
+    return $l
 }
 
 function Show-Submenu {
@@ -1440,35 +1863,33 @@ function Show-Submenu {
     $areaW = $Colunas * $larg + ($Colunas - 1) * $gap
 
     $dlg = New-JanelaAuxiliar -Titulo $Titulo -Largura ($areaW + 2 * $margem) -Altura 100
+    # V113: cada seção é um cartão neon com o título em cima e os botões dentro
+    $pad = 14
+    $larg = [math]::Floor(($areaW - 2 * $pad - ($Colunas - 1) * $gap) / $Colunas)
     $y = 14; $n = 0
     foreach ($sec in $Secoes) {
-        $t = New-Object System.Windows.Forms.Label
-        $t.Text = $sec.Titulo; $t.Font = $sectionFont; $t.ForeColor = $c.Secao; $t.AutoSize = $true
-        $t.Location = New-Object System.Drawing.Point($margem, $y)
-        $dlg.Controls.Add($t)
-        $l = New-Object System.Windows.Forms.Label
-        $l.Location = New-Object System.Drawing.Point($margem, ($y + 19)); $l.Size = New-Object System.Drawing.Size($areaW, 1); $l.BackColor = $c.Borda
-        $dlg.Controls.Add($l)
-        $y += 26; $i = 0
+        $linhas = [math]::Ceiling($sec.Itens.Count / $Colunas)
+        $altCartao = 34 + $linhas * ($alt + 8) + 6
+        $cartao = New-Cartao -X $margem -Y $y -Largura $areaW -Altura $altCartao -Titulo $sec.Titulo
+        $i = 0
         foreach ($item in $sec.Itens) {
             $col = $i % $Colunas; $row = [math]::Floor($i / $Colunas); $n++
-            $b = New-Object System.Windows.Forms.Button
-            $b.Location = New-Object System.Drawing.Point(($margem + $col * ($larg + $gap)), ($y + $row * ($alt + 8)))
-            $b.Size = New-Object System.Drawing.Size($larg, $alt)
-            Style-ButtonWithTheme $b "$n. $($item.Texto)" $item.Dica $buttonFont $c.Botao $c.Texto $c.Borda $c.Hover $c.Down
+            $b = New-BotaoJanela -Texto "$n. $($item.Texto)" -X ($pad + $col * ($larg + $gap)) -Y (32 + $row * ($alt + 8)) -Largura $larg -Altura $alt
             if ($item.Risco) { $b.ForeColor = $c.Aviso }
+            $ToolTip.SetToolTip($b, $item.Dica)
             $b.Tag = $item.Acao
             $b.Add_Click({ param($s, $e) Play-ClickSound; & $s.Tag })
-            $dlg.Controls.Add($b); $i++
+            $cartao.Controls.Add($b); $i++
         }
-        $y += [math]::Ceiling($sec.Itens.Count / $Colunas) * ($alt + 8) + 8
+        $dlg.Controls.Add($cartao)
+        $y += $altCartao + 12
     }
-    $voltar = New-BotaoJanela -Texto "Voltar" -X ($margem + $areaW - 100) -Y $y -Largura 100
+    $voltar = New-BotaoJanela -Texto "Voltar" -X ($margem + $areaW - 110) -Y $y -Largura 110
     $ToolTip.SetToolTip($voltar, "Fecha este menu (Esc).")
     $voltar.Add_Click({ param($s, $e) $s.FindForm().Close() })
     $dlg.Controls.Add($voltar)
     $dlg.CancelButton = $voltar
-    $dlg.ClientSize = New-Object System.Drawing.Size(($areaW + 2 * $margem), ($y + 30 + 14))
+    $dlg.ClientSize = New-Object System.Drawing.Size(($areaW + 2 * $margem), ($y + 32 + 16))
 
     # Abre por cima da área de botões, deixando o log da direita à vista
     $dlg.StartPosition = "Manual"
@@ -2142,12 +2563,15 @@ namespace IdeiaInfo {
     $temBloqueio = [bool]('IdeiaInfo.BloqueioWin' -as [type])
 
     $u = 38; $margem = 20; $topo = 92
-    $corFundo = [System.Drawing.Color]::FromArgb(255, 28, 30, 36)
-    $corTecla = [System.Drawing.Color]::FromArgb(255, 58, 62, 74)
-    $corTestada = [System.Drawing.Color]::FromArgb(255, 60, 170, 90)
-    $corApertada = [System.Drawing.Color]::FromArgb(255, 255, 210, 0)
-    $corOpcao = [System.Drawing.Color]::FromArgb(255, 45, 48, 58)
-    $corOpcaoAtiva = [System.Drawing.Color]::FromArgb(255, 0, 120, 215)
+    # V113: cores do kit neon (só a aparência; a leitura das teclas não mudou)
+    $c = Get-CoresTema
+    $corFundo = $c.Fundo
+    $corTecla = [IdeiaInfo.Neon.Paleta]::Misturar($c.Painel, $c.Linha, 0.85)
+    $corTestada = $c.Verde
+    $corApertada = [System.Drawing.ColorTranslator]::FromHtml('#ffe600')
+    $corOpcao = $c.Painel
+    $corOpcaoAtiva = [IdeiaInfo.Neon.Paleta]::Misturar($c.Painel, $c.Ciano, 0.35)
+    $corLetra = $c.Texto; $corLetraMarcada = $c.Fundo
 
     # Monta a lista de segmentos do layout escolhido.
     # Cada segmento: posição (em unidades de tecla) e as teclas: texto, id, largura, altura
@@ -2195,12 +2619,14 @@ namespace IdeiaInfo {
     $j.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $j.MaximizeBox = $false; $j.MinimizeBox = $false; $j.ShowInTaskbar = $false
     $j.StartPosition = "CenterScreen"
-    $j.BackColor = $corFundo; $j.ForeColor = [System.Drawing.Color]::White
+    $j.BackColor = $corFundo; $j.ForeColor = $corLetra
+    # barra de título escura (Windows 10 2004+ e 11); em Windows antigo só não faz nada
+    if ($script:currentTheme -ne 'light') { $j.Add_HandleCreated({ param($s, $e) Set-TituloEscuro $s.Handle }) }
     $j.KeyPreview = $true
 
     $titulo = New-Object System.Windows.Forms.Label
     $titulo.Location = New-Object System.Drawing.Point($margem, 10)
-    $titulo.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.75)
+    $titulo.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.75); $titulo.ForeColor = $c.Apagado
     $j.Controls.Add($titulo)
 
     # Seletores (Labels, e não Buttons, para não roubar as setas, o Tab e o Enter)
@@ -2211,7 +2637,7 @@ namespace IdeiaInfo {
         $o.Text = $Texto; $o.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
         $o.Font = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold)
         $o.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $o.Cursor = [System.Windows.Forms.Cursors]::Hand
-        $o.ForeColor = [System.Drawing.Color]::White; $o.BackColor = $corOpcao
+        $o.ForeColor = $corLetra; $o.BackColor = $corOpcao
         $j.Controls.Add($o)
         return $o
     }
@@ -2224,14 +2650,15 @@ namespace IdeiaInfo {
     $fontePequena = New-Object System.Drawing.Font($defaultFontFamily, 6.75, [System.Drawing.FontStyle]::Bold)
     $lblConta = New-Object System.Windows.Forms.Label
     $lblConta.Size = New-Object System.Drawing.Size(250, 24)
-    $lblConta.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $lblConta.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold); $lblConta.ForeColor = $c.Ciano
     $lblUltima = New-Object System.Windows.Forms.Label
-    $lblUltima.Font = New-Object System.Drawing.Font($defaultFontFamily, 10)
+    $lblUltima.Font = New-Object System.Drawing.Font($defaultFontFamily, 10); $lblUltima.ForeColor = $c.Apagado
     $lblUltima.Text = "Última tecla: -"
     $lblReset = New-Object System.Windows.Forms.Label
     $lblReset.Size = New-Object System.Drawing.Size(120, 30)
     $lblReset.Text = "Recomeçar"; $lblReset.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
     $lblReset.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $lblReset.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $lblReset.ForeColor = $c.Ciano; $lblReset.BackColor = $c.Painel; $lblReset.Font = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold)
     $j.Controls.AddRange(@($lblConta, $lblUltima, $lblReset))
 
     $mapa = @{}
@@ -2256,7 +2683,7 @@ namespace IdeiaInfo {
                     $l.Size = New-Object System.Drawing.Size([int]($larg * $u - 4), [int]($alt * $u - 4))
                     $l.Text = $k[0]; $l.Font = if ($larg -le 1 -and $k[0].Length -ge 4) { $fontePequena } else { $fonteTecla }
                     $l.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-                    $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White
+                    $l.BackColor = $corTecla; $l.ForeColor = $corLetra
                     $j.Controls.Add($l)
                     $mapa[$k[1]] = $l
                 }
@@ -2296,7 +2723,7 @@ namespace IdeiaInfo {
     $optUs.Add_Click({ if ($estadoTec.Layout -ne 'US') { $estadoTec.Layout = 'US'; & $montar } })
     $optNum.Add_Click({ if (-not $estadoTec.Numerico) { $estadoTec.Numerico = $true; & $montar } })
     $optSem.Add_Click({ if ($estadoTec.Numerico) { $estadoTec.Numerico = $false; & $montar } })
-    $lblReset.Add_Click({ foreach ($l in $mapa.Values) { $l.BackColor = $corTecla; $l.ForeColor = [System.Drawing.Color]::White }; $testadas.Clear(); & $atualizarConta; $lblUltima.Text = "Última tecla: -" })
+    $lblReset.Add_Click({ foreach ($l in $mapa.Values) { $l.BackColor = $corTecla; $l.ForeColor = $corLetra }; $testadas.Clear(); & $atualizarConta; $lblUltima.Text = "Última tecla: -" })
 
     $idTecla = {
         $vk = $filtro.Vk; $ext = $filtro.Estendida
@@ -2317,7 +2744,7 @@ namespace IdeiaInfo {
         param([string]$Id, [bool]$Solta)
         if ($mapa.ContainsKey($Id)) {
             if ($Solta) { $mapa[$Id].BackColor = $corTestada } else { $mapa[$Id].BackColor = $corApertada }
-            $mapa[$Id].ForeColor = [System.Drawing.Color]::Black
+            $mapa[$Id].ForeColor = $corLetraMarcada
             if ($testadas.Add($Id)) { & $atualizarConta }
         }
     }
@@ -2494,28 +2921,34 @@ function Get-SmartDisco {
     $sb = New-Object System.Text.StringBuilder
     function L([string]$t = "") { [void]$sb.AppendLine($t) }
     $status = 'SEM DADOS'; $motivos = @()
+    # V113: além do texto, devolve os dados separados para a tela em cartões
+    $info = @{ Modelo = ''; Serial = ''; Tipo = ''; Bus = ''; TamanhoGB = 0; SaudeWin = ''; Temp = $null; Horas = $null; VezesLigado = $null; Vida = $null; VidaFonte = ''; Conexao = $null }
+    $atribs = New-Object System.Collections.ArrayList
 
     $pd = Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceId -eq "$Numero" } | Select-Object -First 1
     if ($pd) {
         L ("Modelo: {0}    Serial: {1}" -f $pd.FriendlyName, "$($pd.SerialNumber)".Trim())
         L ("Tipo: {0}  |  Conexão: {1}  |  Tamanho: {2:N0} GB  |  Saúde pelo Windows: {3}" -f $pd.MediaType, $pd.BusType, ($pd.Size / 1GB), $pd.HealthStatus)
-        if ("$($pd.BusType)" -notin 'NVMe', 'USB') { $cx = Get-ConexaoSata -Numero $Numero; if ($cx) { L ("Conexão SATA: " + $cx.Texto) } }
+        $info.Modelo = "$($pd.FriendlyName)"; $info.Serial = "$($pd.SerialNumber)".Trim(); $info.Tipo = "$($pd.MediaType)"; $info.Bus = "$($pd.BusType)"
+        $info.TamanhoGB = [math]::Round($pd.Size / 1GB); $info.SaudeWin = "$($pd.HealthStatus)"
+        if ("$($pd.BusType)" -notin 'NVMe', 'USB') { $cx = Get-ConexaoSata -Numero $Numero; $info.Conexao = $cx; if ($cx) { L ("Conexão SATA: " + $cx.Texto) } }
         switch ("$($pd.HealthStatus)") { 'Healthy' { $status = 'BOM' } 'Warning' { $status = 'ATENÇÃO'; $motivos += 'o Windows marcou o disco com aviso' } 'Unhealthy' { $status = 'RUIM'; $motivos += 'o Windows marcou o disco como com defeito' } }
         try {
             $r = $pd | Get-StorageReliabilityCounter -ErrorAction Stop
             $extra = @()
-            if ($r.Temperature) { $extra += "Temperatura $($r.Temperature)°C" }
-            if ($r.PowerOnHours) { $extra += "Ligado $($r.PowerOnHours) h" }
+            if ($r.Temperature) { $extra += "Temperatura $($r.Temperature)°C"; $info.Temp = [int]$r.Temperature }
+            if ($r.PowerOnHours) { $extra += "Ligado $($r.PowerOnHours) h"; $info.Horas = [long]$r.PowerOnHours }
             $vidaRestante = $null
             if ("$($pd.MediaType)" -ne 'HDD') {
                 $vs = Get-VidaSmart -Numero $Numero
-                if ($vs) { $vidaRestante = $vs.Vida; $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%, SMART $($vs.Atributo))" }
-                elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($pd.BusType)" -eq 'NVMe')) { $vidaRestante = 100 - [int]$r.Wear; $extra += "Desgaste $($r.Wear)%" }
+                if ($vs) { $vidaRestante = $vs.Vida; $info.VidaFonte = "SMART $($vs.Atributo)"; $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%, SMART $($vs.Atributo))" }
+                elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($pd.BusType)" -eq 'NVMe')) { $vidaRestante = 100 - [int]$r.Wear; $info.VidaFonte = 'Windows'; $extra += "Desgaste $($r.Wear)%" }
                 else { $extra += "Desgaste: este SSD não informa" }
             }
             if ($r.ReadErrorsUncorrected) { $extra += "Erros de leitura não corrigidos $($r.ReadErrorsUncorrected)" }
             if ($r.WriteErrorsUncorrected) { $extra += "Erros de gravação não corrigidos $($r.WriteErrorsUncorrected)" }
             if ($extra.Count) { L ($extra -join '  |  ') }
+            $info.Vida = $vidaRestante
             if ($vidaRestante -ne $null -and $vidaRestante -le 10) { $motivos += "SSD com só $vidaRestante% de vida restante (troque logo)"; $status = 'RUIM' }
             elseif ($vidaRestante -ne $null -and $vidaRestante -le 30) { $motivos += "SSD com $vidaRestante% de vida restante"; if ($status -eq 'BOM') { $status = 'ATENÇÃO' } }
             if ($r.ReadErrorsUncorrected -gt 0) { $motivos += 'erros de leitura não corrigidos'; if ($status -eq 'BOM') { $status = 'ATENÇÃO' } }
@@ -2572,12 +3005,20 @@ function Get-SmartDisco {
             if ($id -in 197, 198 -and $raw -gt 0) { $status = 'RUIM'; $motivos += "$raw $($nome.ToLower())" }
             elseif ($id -in 5, 196, 187, 10, 184 -and $raw -gt 0) { if ($status -ne 'RUIM') { $status = 'ATENÇÃO' }; $motivos += "$raw $($nome.ToLower())" }
             if ($id -eq 199 -and $raw -gt 0) { $motivos += "$raw erros CRC (troque o cabo SATA)" }
+            # situação desta linha para a tabela colorida
+            $sit = ''
+            if (($limite -ne '' -and [int]$limite -gt 0 -and $atual -le [int]$limite) -or ($id -in 197, 198 -and $raw -gt 0)) { $sit = 'RUIM' }
+            elseif (($id -in 5, 196, 187, 10, 184 -and $raw -gt 0) -or ($id -eq 199 -and $raw -gt 0)) { $sit = 'ATENÇÃO' }
+            [void]$atribs.Add(@{ Id = $id; Nome = $nome; Atual = $atual; Pior = $pior; Limite = $limite; Bruto = $raw; Critico = ($id -in $criticos); Situacao = $sit })
+            if ($id -eq 12) { $info.VezesLigado = $raw }
+            if ($id -eq 9 -and $info.Horas -eq $null) { $info.Horas = $raw }
+            if ($id -eq 194 -and $info.Temp -eq $null -and $raw -gt 0 -and $raw -lt 120) { $info.Temp = [int]$raw }
         }
     } else {
         L "SMART detalhado não disponível para este disco (comum em NVMe e em HD por USB)."
         L "A saúde acima vem do próprio Windows."
     }
-    return @{ Texto = $sb.ToString(); Status = $status; Motivos = @($motivos | Select-Object -Unique) }
+    return @{ Texto = $sb.ToString(); Status = $status; Motivos = @($motivos | Select-Object -Unique); Info = $info; Atributos = $atribs }
 }
 
 function Show-TesteDisco {
@@ -2587,22 +3028,21 @@ function Show-TesteDisco {
     foreach ($p in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) { $fisicos["$($p.DeviceId)"] = $p }
 
     $c = Get-CoresTema
-    $celulas = 480; $colunasGrade = 40; $tamCelula = 16
+    $mistura = { param($a, $b, $t) [IdeiaInfo.Neon.Paleta]::Misturar($a, $b, $t) }
+    # Grade da superfície: 480 blocos (30 x 16)
+    $celulas = 480; $colunasGrade = 30; $tamCelula = 14
     $corFaixa = @(
-        [System.Drawing.Color]::FromArgb(255, 205, 205, 205), [System.Drawing.Color]::FromArgb(255, 150, 150, 150),
-        [System.Drawing.Color]::FromArgb(255, 60, 170, 90), [System.Drawing.Color]::FromArgb(255, 240, 170, 40),
-        [System.Drawing.Color]::FromArgb(255, 230, 90, 40), [System.Drawing.Color]::FromArgb(255, 200, 0, 0),
-        [System.Drawing.Color]::FromArgb(255, 130, 70, 230))
+        (& $mistura $c.Painel $c.Ciano 0.6), $c.Ciano, $c.Verde,
+        [System.Drawing.ColorTranslator]::FromHtml('#ffe600'), $c.Ambar, $c.Vermelho, $c.Magenta)
     $nomesFaixa = @('< 5 ms', '< 20 ms', '< 50 ms', '< 150 ms', '< 500 ms', '> 500 ms', 'Erro')
 
-    $w = New-JanelaAuxiliar -Titulo "Teste de Disco (SMART + superfície)" -Largura 700 -Altura 660
+    $w = New-JanelaAuxiliar -Titulo "Teste de Disco  ·  SMART e superfície" -Largura 1000 -Altura 614
     $w.StartPosition = "CenterScreen"
 
-    $lblDisco = New-Object System.Windows.Forms.Label
-    $lblDisco.Location = New-Object System.Drawing.Point(16, 17); $lblDisco.AutoSize = $true; $lblDisco.Text = "Disco:"
+    $lblDisco = New-RotuloNeon -Texto "DISCO" -X 16 -Y 10 -Tamanho 8 -Negrito -Mono -Apagado
     $cmb = New-Object System.Windows.Forms.ComboBox
     $cmb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    $cmb.Location = New-Object System.Drawing.Point(64, 13); $cmb.Size = New-Object System.Drawing.Size(620, 24)
+    $cmb.Location = New-Object System.Drawing.Point(16, 28); $cmb.Size = New-Object System.Drawing.Size(968, 24)
     foreach ($d in $discos) {
         $p = $fisicos["$($d.Number)"]
         $tipo = if ($p) { "$($p.MediaType)" -replace 'Unspecified', '?' } else { '?' }
@@ -2611,76 +3051,170 @@ function Show-TesteDisco {
         [void]$cmb.Items.Add(("Disco {0}: {1}  ({2:N0} GB, {3}, {4}){5}" -f $d.Number, $d.FriendlyName, ($d.Size / 1GB), $tipo, $bus, $sis))
     }
 
-    $lblSaude = New-Object System.Windows.Forms.Label
-    $lblSaude.Location = New-Object System.Drawing.Point(16, 46); $lblSaude.Size = New-Object System.Drawing.Size(668, 22)
-    $lblSaude.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    # ---------- Coluna da esquerda: cabeçalho, cartõezinhos e tabela SMART ----------
+    $fonteChip = New-Object System.Drawing.Font($defaultFontFamily, 10.5, [System.Drawing.FontStyle]::Bold)
+    $fonteValor = New-Object System.Drawing.Font($defaultFontFamily, 15, [System.Drawing.FontStyle]::Bold)
+    $cabecalho = New-Cartao -X 16 -Y 64 -Largura 480 -Altura 86
+    $lblModelo = New-RotuloNeon -Texto "" -X 14 -Y 12 -Largura 330 -Altura 26 -Tamanho 13 -Negrito
+    $lblDetalhe = New-RotuloNeon -Texto "" -X 14 -Y 40 -Largura 452 -Altura 18 -Tamanho 8.5 -Apagado
+    $lblMotivos = New-RotuloNeon -Texto "" -X 14 -Y 58 -Largura 452 -Altura 20 -Tamanho 9
+    $chipSaude = New-Object IdeiaInfo.Neon.Etiqueta
+    $chipSaude.Height = 30; $chipSaude.Font = $fonteChip; $chipSaude.Location = New-Object System.Drawing.Point(380, 12)
+    $cabecalho.Controls.AddRange(@($lblModelo, $lblDetalhe, $lblMotivos, $chipSaude)); $chipSaude.BringToFront()
 
-    $txt = New-Object System.Windows.Forms.TextBox
-    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Both"; $txt.WordWrap = $false
-    $txt.Font = New-Object System.Drawing.Font("Consolas", 8.5)
-    $txt.Location = New-Object System.Drawing.Point(16, 70); $txt.Size = New-Object System.Drawing.Size(668, 200)
-    $txt.BackColor = $c.LogFundo; $txt.ForeColor = $c.LogTexto
+    # Cartõezinhos: título pequeno + valor grande (o primeiro tem barra de vida)
+    $titulosInfo = @('Vida restante', 'Temperatura', 'Horas ligado', 'Vezes ligado', 'Conexão', 'Saúde pelo Windows')
+    $valoresInfo = @(); $cartoesInfo = @()
+    for ($i = 0; $i -lt 6; $i++) {
+        $k = New-Cartao -X (16 + ($i % 3) * 163) -Y (160 + [math]::Floor($i / 3) * 76) -Largura 154 -Altura 66 -Titulo $titulosInfo[$i]
+        $v = New-RotuloNeon -Texto "—" -X 12 -Y 26 -Largura 134 -Altura 28
+        $v.Font = $fonteValor
+        $k.Controls.Add($v); $valoresInfo += $v; $cartoesInfo += $k
+    }
+    $barraVida = New-Object IdeiaInfo.Neon.Barra
+    $barraVida.Location = New-Object System.Drawing.Point(14, 54); $barraVida.Size = New-Object System.Drawing.Size(126, 5); $barraVida.Maximo = 100
+    $cartoesInfo[0].Controls.Add($barraVida)
 
-    $btnRapido = New-BotaoJanela -Texto "Teste rápido (~1 a 2 min)" -X 16 -Y 280 -Largura 190 -Altura 32 -Destaque
-    $btnCompleto = New-BotaoJanela -Texto "Teste completo (lento)" -X 212 -Y 280 -Largura 170 -Altura 32
-    $btnParar = New-BotaoJanela -Texto "Parar" -X 388 -Y 280 -Largura 100 -Altura 32
+    $cartaoAtrib = New-Cartao -X 16 -Y 312 -Largura 480 -Altura 244 -Titulo 'Atributos SMART'
+    $legAtrib = @(
+        (New-RotuloNeon -Texto "● importante" -X 262 -Y 8 -Largura 80 -Altura 16 -Tamanho 8 -Cor $c.Verde),
+        (New-RotuloNeon -Texto "● atenção" -X 346 -Y 8 -Largura 64 -Altura 16 -Tamanho 8 -Cor $c.Ambar),
+        (New-RotuloNeon -Texto "● ruim" -X 416 -Y 8 -Largura 50 -Altura 16 -Tamanho 8 -Cor $c.Vermelho))
+    $grade = New-Object System.Windows.Forms.DataGridView
+    $grade.Location = New-Object System.Drawing.Point(10, 30); $grade.Size = New-Object System.Drawing.Size(460, 204)
+    $grade.BackgroundColor = $c.Painel; $grade.BorderStyle = 'None'; $grade.GridColor = $c.Linha
+    $grade.RowHeadersVisible = $false; $grade.AllowUserToAddRows = $false; $grade.AllowUserToDeleteRows = $false
+    $grade.AllowUserToResizeRows = $false; $grade.AllowUserToResizeColumns = $false; $grade.ReadOnly = $true
+    $grade.SelectionMode = 'FullRowSelect'; $grade.MultiSelect = $false; $grade.TabStop = $false
+    $grade.CellBorderStyle = 'SingleHorizontal'; $grade.ColumnHeadersBorderStyle = 'None'
+    $grade.EnableHeadersVisualStyles = $false; $grade.ColumnHeadersHeightSizeMode = 'DisableResizing'; $grade.ColumnHeadersHeight = 26
+    $grade.RowTemplate.Height = 22
+    $grade.DefaultCellStyle.BackColor = $c.Painel; $grade.DefaultCellStyle.ForeColor = $c.Texto
+    $grade.DefaultCellStyle.SelectionBackColor = (& $mistura $c.Painel $c.Ciano 0.16); $grade.DefaultCellStyle.SelectionForeColor = $c.Texto
+    $grade.DefaultCellStyle.Font = New-Object System.Drawing.Font($defaultFontFamily, 9)
+    $grade.ColumnHeadersDefaultCellStyle.BackColor = $c.Painel2; $grade.ColumnHeadersDefaultCellStyle.ForeColor = $c.Apagado
+    $grade.ColumnHeadersDefaultCellStyle.SelectionBackColor = $c.Painel2
+    $grade.ColumnHeadersDefaultCellStyle.Font = New-Object System.Drawing.Font($c.Mono, 8, [System.Drawing.FontStyle]::Bold)
+    foreach ($col in @(@('', 18), @('ID', 38), @('Atributo', 0), @('Atual', 46), @('Pior', 42), @('Limite', 50), @('Valor bruto', 92))) {
+        $i = $grade.Columns.Add("c$($grade.Columns.Count)", $col[0])
+        $gc = $grade.Columns[$i]; $gc.SortMode = 'NotSortable'
+        if ($col[1] -gt 0) { $gc.Width = $col[1] } else { $gc.AutoSizeMode = 'Fill' }
+        if ($i -ge 3) { $gc.DefaultCellStyle.Alignment = 'MiddleRight'; $gc.HeaderCell.Style.Alignment = 'MiddleRight' }
+    }
+    $cartaoAtrib.Controls.AddRange($legAtrib + @($grade))
+
+    # ---------- Coluna da direita: teste de superfície ----------
+    $cartaoSup = New-Cartao -X 508 -Y 64 -Largura 476 -Altura 492 -Titulo 'Teste de superfície (só leitura)'
+    $btnRapido = New-BotaoJanela -Texto "Teste rápido (~1 a 2 min)" -X 14 -Y 30 -Largura 184 -Altura 34 -Destaque
+    $btnCompleto = New-BotaoJanela -Texto "Teste completo (lento)" -X 204 -Y 30 -Largura 160 -Altura 34
+    $btnParar = New-BotaoJanela -Texto "Parar" -X 370 -Y 30 -Largura 92 -Altura 34
     $btnParar.Enabled = $false
-    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 554 -Y 280 -Largura 130 -Altura 32
-
-    $barra = New-Object System.Windows.Forms.ProgressBar
-    $barra.Location = New-Object System.Drawing.Point(16, 322); $barra.Size = New-Object System.Drawing.Size(668, 16); $barra.Maximum = $celulas
-    $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Location = New-Object System.Drawing.Point(16, 342); $lblStatus.Size = New-Object System.Drawing.Size(668, 20)
-    $lblStatus.Text = "Teste de leitura da superfície: só LÊ o disco, não apaga nada. Pode usar em HD/SSD ligado por USB."
-
+    $barra = New-Object IdeiaInfo.Neon.Barra
+    $barra.Location = New-Object System.Drawing.Point(14, 76); $barra.Size = New-Object System.Drawing.Size(448, 8); $barra.Maximo = $celulas
+    $barra.Cor = $c.Ciano; $barra.Cor2 = $c.Violeta
+    $lblStatus = New-RotuloNeon -Texto "Só LÊ o disco, não apaga nada. Pode usar em HD/SSD ligado por USB." -X 14 -Y 88 -Largura 448 -Altura 20 -Tamanho 8.5 -Apagado
     $pic = New-Object System.Windows.Forms.PictureBox
-    $pic.Location = New-Object System.Drawing.Point(30, 366)
+    $pic.Location = New-Object System.Drawing.Point(28, 114)
     $pic.Size = New-Object System.Drawing.Size(($colunasGrade * $tamCelula), ([math]::Ceiling($celulas / $colunasGrade) * $tamCelula))
     $bmp = New-Object System.Drawing.Bitmap($pic.Width, $pic.Height)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $pic.Image = $bmp
-
+    $cartaoSup.Controls.AddRange(@($btnRapido, $btnCompleto, $btnParar, $barra, $lblStatus, $pic))
+    # Legenda: quadradinho colorido + faixa + quantidade de blocos
     $legendas = @()
     for ($f = 0; $f -lt 7; $f++) {
+        $lx = 14 + ($f % 4) * 112; $ly = 348 + [math]::Floor($f / 4) * 26
         $amostra = New-Object System.Windows.Forms.Label
-        $amostra.Location = New-Object System.Drawing.Point((16 + $f * 96), 572); $amostra.Size = New-Object System.Drawing.Size(12, 12); $amostra.BackColor = $corFaixa[$f]
-        $texto = New-Object System.Windows.Forms.Label
-        $texto.Location = New-Object System.Drawing.Point((31 + $f * 96), 570); $texto.Size = New-Object System.Drawing.Size(80, 32)
-        $texto.Text = "$($nomesFaixa[$f])`n0"
-        $w.Controls.AddRange(@($amostra, $texto)); $legendas += $texto
+        $amostra.Location = New-Object System.Drawing.Point($lx, ($ly + 5)); $amostra.Size = New-Object System.Drawing.Size(10, 10); $amostra.BackColor = $corFaixa[$f]
+        $nome = New-RotuloNeon -Texto $nomesFaixa[$f] -X ($lx + 16) -Y $ly -Largura 58 -Altura 20 -Tamanho 8.5 -Apagado
+        $qtd = New-RotuloNeon -Texto "0" -X ($lx + 74) -Y $ly -Largura 36 -Altura 20 -Tamanho 9 -Negrito
+        $cartaoSup.Controls.AddRange(@($amostra, $nome, $qtd)); $legendas += $qtd
     }
-    $lblVeredito = New-Object System.Windows.Forms.Label
-    $lblVeredito.Location = New-Object System.Drawing.Point(16, 610); $lblVeredito.Size = New-Object System.Drawing.Size(560, 40)
-    $lblVeredito.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.5, [System.Drawing.FontStyle]::Bold)
-    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 584 -Y 616 -Largura 100
+    $chipSup = New-Object IdeiaInfo.Neon.Etiqueta
+    $chipSup.Location = New-Object System.Drawing.Point(14, 408); $chipSup.Height = 26; $chipSup.Font = (New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold))
+    $chipSup.Visible = $false
+    $lblVeredito = New-RotuloNeon -Texto "" -X 14 -Y 440 -Largura 448 -Altura 46 -Tamanho 9
+    $cartaoSup.Controls.AddRange(@($chipSup, $lblVeredito))
+
+    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 16 -Y 568 -Largura 150 -Altura 34
+    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 886 -Y 568 -Largura 98 -Altura 34 -Fantasma
     $btnFechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
-    $w.Controls.AddRange(@($lblDisco, $cmb, $lblSaude, $txt, $btnRapido, $btnCompleto, $btnParar, $btnCopiar, $barra, $lblStatus, $pic, $lblVeredito, $btnFechar))
+    $w.Controls.AddRange(@($lblDisco, $cmb, $cabecalho) + $cartoesInfo + @($cartaoAtrib, $cartaoSup, $btnCopiar, $btnFechar))
 
     $estado = @{ Job = $null; Cont = (New-Object 'long[]' 7); Feitas = 0; Bytes = [double]0; Inicio = $null; Modo = ''; Disco = $null; Erro = ''; Smart = $null }
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 400
+    $corStatus = { param([string]$st) switch ($st) { 'BOM' { $c.Verde } 'OK' { $c.Verde } 'ATENÇÃO' { $c.Ambar } 'RUIM' { $c.Vermelho } default { $c.Apagado } } }
 
     $pintarCelula = {
         param([int]$i, [System.Drawing.Color]$cor)
         $x = ($i % $colunasGrade) * $tamCelula; $y = [math]::Floor($i / $colunasGrade) * $tamCelula
         $pincel = New-Object System.Drawing.SolidBrush($cor)
-        $g.FillRectangle($pincel, $x, $y, ($tamCelula - 2), ($tamCelula - 2))
-        $pincel.Dispose()
+        $caminho = [IdeiaInfo.Neon.Paleta]::Arredondado((New-Object System.Drawing.RectangleF($x, $y, ($tamCelula - 3), ($tamCelula - 3))), 2.5)
+        $g.FillPath($pincel, $caminho)
+        $caminho.Dispose(); $pincel.Dispose()
     }
     $limparGrade = {
-        $g.Clear($c.Fundo)
-        for ($i = 0; $i -lt $celulas; $i++) { & $pintarCelula $i $c.Borda }
+        $g.Clear($c.Painel)
+        for ($i = 0; $i -lt $celulas; $i++) { & $pintarCelula $i $c.Linha }
         $pic.Invalidate()
     }
     $mostrarSmart = {
         $d = $discos[$cmb.SelectedIndex]
         $w.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         try { $estado.Smart = Get-SmartDisco -Numero $d.Number } finally { $w.Cursor = [System.Windows.Forms.Cursors]::Default }
-        $txt.Text = $estado.Smart.Texto -replace "`r?`n", "`r`n"
-        $txt.Select(0, 0)
-        $st = $estado.Smart.Status
-        $lblSaude.Text = "Saúde (SMART): $st" + $(if ($estado.Smart.Motivos.Count) { "  -  " + ($estado.Smart.Motivos -join ', ') } else { '' })
-        $lblSaude.ForeColor = switch ($st) { 'BOM' { [System.Drawing.Color]::FromArgb(255, 60, 170, 90) } 'ATENÇÃO' { $c.Aviso } 'RUIM' { [System.Drawing.Color]::FromArgb(255, 220, 50, 50) } default { $c.Texto } }
+        $sm = $estado.Smart; $inf = $sm.Info
+        # cabeçalho
+        $lblModelo.Text = $(if ($inf.Modelo) { $inf.Modelo } else { "$($d.FriendlyName)" })
+        $lblDetalhe.Text = (@($inf.Tipo, $inf.Bus, "$($inf.TamanhoGB) GB", $(if ($inf.Serial) { "Serial $($inf.Serial)" })) | Where-Object { $_ -and $_ -ne 'Unspecified' }) -join '  ·  '
+        $chipSaude.Text = $sm.Status; $chipSaude.Cor = & $corStatus $sm.Status
+        $chipSaude.Left = 466 - $chipSaude.Width
+        $lblModelo.Width = $chipSaude.Left - 22; $lblDetalhe.Width = $chipSaude.Left - 22
+        if ($sm.Motivos.Count) { $lblMotivos.Text = ($sm.Motivos -join ', '); $lblMotivos.ForeColor = & $corStatus $(if ($sm.Status -eq 'BOM') { 'ATENÇÃO' } else { $sm.Status }) }
+        else { $lblMotivos.Text = "Nenhum problema encontrado no SMART."; $lblMotivos.ForeColor = $c.Apagado }
+        # cartõezinhos
+        $hd = $inf.Tipo -eq 'HDD'
+        $cartoesInfo[0].Titulo = $(if ($hd) { 'Setores com defeito' } else { 'Vida restante' })
+        if ($hd) {
+            $ruins = [long]0; foreach ($a in $sm.Atributos) { if ($a.Id -in 5, 197, 198) { $ruins += $a.Bruto } }
+            $valoresInfo[0].Text = "$ruins"; $valoresInfo[0].ForeColor = $(if ($ruins -gt 0) { $c.Ambar } else { $c.Verde }); $barraVida.Visible = $false
+        } elseif ($inf.Vida -ne $null) {
+            $valoresInfo[0].Text = "$($inf.Vida)%"
+            $cv = if ($inf.Vida -le 10) { $c.Vermelho } elseif ($inf.Vida -le 30) { $c.Ambar } else { $c.Verde }
+            $valoresInfo[0].ForeColor = $cv; $barraVida.Visible = $true; $barraVida.Valor = $inf.Vida; $barraVida.Cor = $cv; $barraVida.Cor2 = $cv
+            $ToolTip.SetToolTip($valoresInfo[0], "Desgaste $(100 - $inf.Vida)% ($($inf.VidaFonte))")
+        } else { $valoresInfo[0].Text = "não informa"; $valoresInfo[0].ForeColor = $c.Apagado; $barraVida.Visible = $false }
+        if ($inf.Temp -ne $null) {
+            $valoresInfo[1].Text = "$($inf.Temp) °C"
+            $valoresInfo[1].ForeColor = if ($inf.Temp -gt 60) { $c.Vermelho } elseif ($inf.Temp -gt 50) { $c.Ambar } else { $c.Texto }
+        } else { $valoresInfo[1].Text = "—"; $valoresInfo[1].ForeColor = $c.Apagado }
+        if ($inf.Horas -ne $null) { $valoresInfo[2].Text = ("{0:N0} h" -f $inf.Horas); $valoresInfo[2].ForeColor = $c.Texto; $ToolTip.SetToolTip($valoresInfo[2], ("cerca de {0:N0} dias ligado" -f ($inf.Horas / 24))) }
+        else { $valoresInfo[2].Text = "—"; $valoresInfo[2].ForeColor = $c.Apagado }
+        if ($inf.VezesLigado -ne $null) { $valoresInfo[3].Text = ("{0:N0}" -f $inf.VezesLigado); $valoresInfo[3].ForeColor = $c.Texto } else { $valoresInfo[3].Text = "—"; $valoresInfo[3].ForeColor = $c.Apagado }
+        $cx = $inf.Conexao
+        if ($cx -and $cx.Atual -ge 1 -and $cx.Atual -le 3) {
+            $valoresInfo[4].Text = @{ 1 = 'SATA I'; 2 = 'SATA II'; 3 = 'SATA III' }[$cx.Atual]
+            $valoresInfo[4].ForeColor = if ($cx.Atual -lt $cx.Max) { $c.Ambar } else { $c.Verde }
+            $ToolTip.SetToolTip($valoresInfo[4], $cx.Texto)
+        } else { $valoresInfo[4].Text = $(if ($inf.Bus) { $inf.Bus } else { '—' }); $valoresInfo[4].ForeColor = $c.Texto }
+        $valoresInfo[5].Text = switch ($inf.SaudeWin) { 'Healthy' { 'Saudável' } 'Warning' { 'Aviso' } 'Unhealthy' { 'Com defeito' } default { '—' } }
+        $valoresInfo[5].ForeColor = switch ($inf.SaudeWin) { 'Healthy' { $c.Verde } 'Warning' { $c.Ambar } 'Unhealthy' { $c.Vermelho } default { $c.Apagado } }
+        # tabela de atributos
+        $grade.Rows.Clear()
+        $suave = & $mistura $c.Texto $c.Apagado 0.55
+        foreach ($a in $sm.Atributos) {
+            $n = $grade.Rows.Add(@('●', $a.Id, $a.Nome, $a.Atual, $a.Pior, $a.Limite, ('{0:N0}' -f $a.Bruto)))
+            $row = $grade.Rows[$n]
+            $corBola = if ($a.Situacao -eq 'RUIM') { $c.Vermelho } elseif ($a.Situacao -eq 'ATENÇÃO') { $c.Ambar } elseif ($a.Critico) { $c.Verde } else { $c.Painel }
+            $row.Cells[0].Style.ForeColor = $corBola; $row.Cells[0].Style.SelectionForeColor = $corBola
+            if ($a.Situacao) { $row.DefaultCellStyle.ForeColor = & $corStatus $a.Situacao; $row.DefaultCellStyle.SelectionForeColor = & $corStatus $a.Situacao }
+            elseif (-not $a.Critico) { $row.DefaultCellStyle.ForeColor = $suave; $row.DefaultCellStyle.SelectionForeColor = $suave }
+        }
+        if ($sm.Atributos.Count -eq 0) {
+            [void]$grade.Rows.Add(@('', '', 'SMART detalhado não disponível (comum em NVMe e HD por USB)', '', '', '', ''))
+        }
+        $grade.ClearSelection()
     }
     $resumoSuperficie = {
         $erros = $estado.Cont[6]; $lentos = $estado.Cont[5]; $medios = $estado.Cont[4]
@@ -2694,11 +3228,16 @@ function Show-TesteDisco {
         $timer.Stop()
         if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue; Remove-Job $estado.Job -Force -ErrorAction SilentlyContinue; $estado.Job = $null }
         $btnRapido.Enabled = $true; $btnCompleto.Enabled = $true; $cmb.Enabled = $true; $btnParar.Enabled = $false
-        if ($estado.Erro) { $lblVeredito.Text = "Não foi possível testar: $($estado.Erro)"; $lblVeredito.ForeColor = $c.Aviso; Add-Log "Teste de disco: $($estado.Erro)" -Type "Error"; return }
+        $chipSup.Visible = $true
+        if ($estado.Erro) {
+            $chipSup.Text = 'ERRO'; $chipSup.Cor = $c.Vermelho
+            $lblVeredito.Text = "Não foi possível testar: $($estado.Erro)"; $lblVeredito.ForeColor = $c.Texto
+            Add-Log "Teste de disco: $($estado.Erro)" -Type "Error"; return
+        }
         $r = & $resumoSuperficie
         $pref = if ($motivo -eq 'parado') { "Teste interrompido ($([math]::Floor($estado.Feitas * 100 / $celulas))%). " } else { "" }
-        $lblVeredito.Text = "Superfície: $($r[0]) - $pref$($r[1])"
-        $lblVeredito.ForeColor = switch ($r[0]) { 'RUIM' { [System.Drawing.Color]::FromArgb(255, 220, 50, 50) } 'ATENÇÃO' { $c.Aviso } default { [System.Drawing.Color]::FromArgb(255, 60, 170, 90) } }
+        $chipSup.Text = "Superfície: $($r[0])"; $chipSup.Cor = & $corStatus $r[0]
+        $lblVeredito.Text = "$pref$($r[1])"; $lblVeredito.ForeColor = $c.Texto
         $tipoLog = switch ($r[0]) { 'RUIM' { 'Error' } 'ATENÇÃO' { 'Warning' } default { 'Success' } }
         Add-Log "Teste de disco $($estado.Modo) (Disco $($estado.Disco)): superfície $($r[0]), erros $($estado.Cont[6]), lentos $($estado.Cont[5]). SMART: $($estado.Smart.Status)." -Type $tipoLog
     }
@@ -2722,15 +3261,15 @@ function Show-TesteDisco {
             } elseif ($s.StartsWith('ERRO|')) { $estado.Erro = $s.Substring(5) }
         }
         $pic.Invalidate()
-        $barra.Value = [math]::Min($celulas, $estado.Feitas)
-        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "$($nomesFaixa[$f])`n$($estado.Cont[$f])" }
+        $barra.Valor = [math]::Min($celulas, $estado.Feitas)
+        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "$($estado.Cont[$f])" }
         $seg = ((Get-Date) - $estado.Inicio).TotalSeconds
         if ($estado.Feitas -gt 0 -and $seg -gt 0) {
             $resta = [TimeSpan]::FromSeconds($seg * ($celulas - $estado.Feitas) / $estado.Feitas)
-            $lblStatus.Text = "{0}%  |  {1:N0} MB/s  |  falta cerca de {2}" -f [math]::Floor($estado.Feitas * 100 / $celulas), ($estado.Bytes / 1MB / $seg), $(if ($resta.TotalHours -ge 1) { "{0}h{1:00}min" -f [math]::Floor($resta.TotalHours), $resta.Minutes } else { "{0} min {1:00} s" -f $resta.Minutes, $resta.Seconds })
+            $lblStatus.Text = "{0}%  ·  {1:N0} MB/s  ·  falta cerca de {2}" -f [math]::Floor($estado.Feitas * 100 / $celulas), ($estado.Bytes / 1MB / $seg), $(if ($resta.TotalHours -ge 1) { "{0}h{1:00}min" -f [math]::Floor($resta.TotalHours), $resta.Minutes } else { "{0} min {1:00} s" -f $resta.Minutes, $resta.Seconds })
         }
         if ($estado.Erro -or ($estado.Job.State -in @('Completed', 'Failed', 'Stopped') -and -not $estado.Job.HasMoreData)) {
-            if ($estado.Feitas -ge $celulas) { $lblStatus.Text = "Concluído em {0}  |  média {1:N0} MB/s" -f $(if ($seg -ge 60) { "{0:N0} min" -f ($seg / 60) } else { "{0:N0} s" -f $seg }), ($estado.Bytes / 1MB / [math]::Max(1, $seg)) }
+            if ($estado.Feitas -ge $celulas) { $lblStatus.Text = "Concluído em {0}  ·  média {1:N0} MB/s" -f $(if ($seg -ge 60) { "{0:N0} min" -f ($seg / 60) } else { "{0:N0} s" -f $seg }), ($estado.Bytes / 1MB / [math]::Max(1, $seg)) }
             & $finalizar $(if ($estado.Feitas -ge $celulas) { 'fim' } else { 'parado' })
         }
     })
@@ -2813,8 +3352,8 @@ public static class LeitorDisco {
         $estado.Cont = New-Object 'long[]' 7; $estado.Feitas = 0; $estado.Bytes = [double]0; $estado.Erro = ''
         $estado.Modo = $modo; $estado.Disco = $d.Number; $estado.Inicio = Get-Date
         & $limparGrade
-        $barra.Value = 0; $lblVeredito.Text = ""; $lblStatus.Text = "Iniciando o teste $modo do Disco $($d.Number)..."
-        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "$($nomesFaixa[$f])`n0" }
+        $barra.Valor = 0; $lblVeredito.Text = ""; $chipSup.Visible = $false; $lblStatus.Text = "Iniciando o teste $modo do Disco $($d.Number)..."
+        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "0" }
         $btnRapido.Enabled = $false; $btnCompleto.Enabled = $false; $cmb.Enabled = $false; $btnParar.Enabled = $true
         $estado.Job = Start-Job -ScriptBlock $leitura -ArgumentList $d.Number, ([long]$d.Size), $modo, $celulas
         Add-Log "Teste de disco $modo iniciado (Disco $($d.Number))."
@@ -2825,11 +3364,12 @@ public static class LeitorDisco {
     $btnCompleto.Add_Click({ & $iniciar 'completo' })
     $btnParar.Add_Click({ if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue } })
     $btnCopiar.Add_Click({
-        $t = "TESTE DE DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`n$($lblSaude.Text)`r`n`r`n$($txt.Text)`r`n"
-        if ($lblVeredito.Text) { $t += "`r`n$($lblVeredito.Text)`r`n" + (($legendas | ForEach-Object { $_.Text -replace "`n", ': ' }) -join '  |  ') + "`r`n" }
+        $sm = $estado.Smart
+        $t = "TESTE DE DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`nSaúde (SMART): $($sm.Status)" + $(if ($sm.Motivos.Count) { " - " + ($sm.Motivos -join ', ') } else { '' }) + "`r`n`r`n$($sm.Texto)`r`n"
+        if ($chipSup.Visible) { $t += "`r`n$($chipSup.Text) - $($lblVeredito.Text)`r`n" + ((0..6 | ForEach-Object { "$($nomesFaixa[$_]): $($legendas[$_].Text)" }) -join '  |  ') + "`r`n" }
         [System.Windows.Forms.Clipboard]::SetText($t); Add-Log "Resultado do teste de disco copiado." -Type "Success"
     })
-    $cmb.Add_SelectedIndexChanged({ & $mostrarSmart; & $limparGrade; $lblVeredito.Text = ""; $barra.Value = 0 })
+    $cmb.Add_SelectedIndexChanged({ & $mostrarSmart; & $limparGrade; $lblVeredito.Text = ""; $chipSup.Visible = $false; $barra.Valor = 0; for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "0" } })
     $w.Add_FormClosing({
         param($s, $e)
         if ($estado.Job) {
@@ -2842,7 +3382,7 @@ public static class LeitorDisco {
     $cmb.SelectedIndex = $sistema   # dispara o SMART e limpa a grade
     Add-Log "Teste de disco aberto."
     [void]$w.ShowDialog((Get-JanelaDona))
-    $timer.Dispose(); $g.Dispose(); $bmp.Dispose(); $w.Dispose()
+    $timer.Dispose(); $g.Dispose(); $bmp.Dispose(); $fonteChip.Dispose(); $fonteValor.Dispose(); $w.Dispose()
 }
 
 # #############################################################################
@@ -2866,135 +3406,148 @@ function Show-VelocidadeDisco {
     }
 
     $c = Get-CoresTema
-    $w = New-JanelaAuxiliar -Titulo "Velocidade do Disco (estilo CrystalDiskMark)" -Largura 600 -Altura 470
+    $w = New-JanelaAuxiliar -Titulo "Velocidade do Disco" -Largura 640 -Altura 636
     $w.StartPosition = "CenterScreen"
 
-    $lblUni = New-Object System.Windows.Forms.Label
-    $lblUni.Location = New-Object System.Drawing.Point(16, 17); $lblUni.AutoSize = $true; $lblUni.Text = "Unidade:"
+    # --- Escolha da unidade e do tamanho do arquivo ---
+    $lblUni = New-RotuloNeon -Texto "UNIDADE" -X 16 -Y 10 -Tamanho 8 -Negrito -Mono -Apagado
     $cmb = New-Object System.Windows.Forms.ComboBox
     $cmb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    $cmb.Location = New-Object System.Drawing.Point(80, 13); $cmb.Size = New-Object System.Drawing.Size(354, 24)
+    $cmb.Location = New-Object System.Drawing.Point(16, 28); $cmb.Size = New-Object System.Drawing.Size(440, 24)
     foreach ($u in $unidades) {
         $sis = if ($u.Letra -eq $letraSistema) { '  [Windows]' } else { '' }
         [void]$cmb.Items.Add(("{0}:  {1}  ({2}, {3})  {4:N0} GB livres{5}" -f $u.Letra, $u.Nome, $u.Tipo, $u.Bus, ($u.Livre / 1GB), $sis))
     }
     $cmb.DropDownWidth = 480
-    $lblTam = New-Object System.Windows.Forms.Label
-    $lblTam.Location = New-Object System.Drawing.Point(444, 17); $lblTam.AutoSize = $true; $lblTam.Text = "Arquivo:"
+    $lblTam = New-RotuloNeon -Texto "ARQUIVO DE TESTE" -X 470 -Y 10 -Tamanho 8 -Negrito -Mono -Apagado
     $cmbTam = New-Object System.Windows.Forms.ComboBox
     $cmbTam.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    $cmbTam.Location = New-Object System.Drawing.Point(500, 13); $cmbTam.Size = New-Object System.Drawing.Size(84, 24)
+    $cmbTam.Location = New-Object System.Drawing.Point(470, 28); $cmbTam.Size = New-Object System.Drawing.Size(154, 24)
     $tamanhos = @(256MB, 1GB, 4GB)
     [void]$cmbTam.Items.AddRange(@('256 MB', '1 GB', '4 GB')); $cmbTam.SelectedIndex = 1
 
-    $lblConexao = New-Object System.Windows.Forms.Label
-    $lblConexao.Location = New-Object System.Drawing.Point(16, 46); $lblConexao.Size = New-Object System.Drawing.Size(568, 20)
+    # --- Conexão (etiqueta colorida + explicação) ---
+    $fonteChip = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold)
+    $chipConexao = New-Object IdeiaInfo.Neon.Etiqueta
+    $chipConexao.Location = New-Object System.Drawing.Point(16, 64); $chipConexao.Height = 26; $chipConexao.Font = $fonteChip
+    $lblConexao = New-RotuloNeon -Texto "" -X 140 -Y 66 -Largura 480 -Altura 22 -Apagado
+    $lblConexao.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 
-    $pic = New-Object System.Windows.Forms.PictureBox
-    $pic.Location = New-Object System.Drawing.Point(16, 72); $pic.Size = New-Object System.Drawing.Size(568, 240)
-    $bmp = New-Object System.Drawing.Bitmap($pic.Width, $pic.Height)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
-    $pic.Image = $bmp
-
-    $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.Location = New-Object System.Drawing.Point(16, 320); $lblStatus.Size = New-Object System.Drawing.Size(568, 20)
-    $lblStatus.Text = "Grava um arquivo temporário e apaga no fim. Não use o PC durante o teste."
-    $lblVeredito = New-Object System.Windows.Forms.Label
-    $lblVeredito.Location = New-Object System.Drawing.Point(16, 344); $lblVeredito.Size = New-Object System.Drawing.Size(568, 70)
-    $lblVeredito.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.5, [System.Drawing.FontStyle]::Bold)
-
-    $btnIniciar = New-BotaoJanela -Texto "Iniciar (~2 min)" -X 16 -Y 424 -Largura 150 -Altura 32 -Destaque
-    $btnParar = New-BotaoJanela -Texto "Parar" -X 172 -Y 424 -Largura 100 -Altura 32
-    $btnParar.Enabled = $false
-    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 348 -Y 424 -Largura 130 -Altura 32
-    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 484 -Y 424 -Largura 100 -Altura 32
-    $btnFechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
-    $w.Controls.AddRange(@($lblUni, $cmb, $lblTam, $cmbTam, $lblConexao, $pic, $lblStatus, $lblVeredito, $btnIniciar, $btnParar, $btnCopiar, $btnFechar))
-
-    # Testes na ordem do CrystalDiskMark. Índices 0-3 = leitura, 4-7 = gravação.
-    $rotulos = @("SEQ1M`nQ8T1", "SEQ1M`nQ1T1", "RND4K`nQ32T1", "RND4K`nQ1T1")
+    # --- Um cartão por teste: leitura (ciano) e gravação (magenta) ---
+    # Índices 0-3 = leitura, 4-7 = gravação (mesma ordem do motor de teste)
     $nomesTeste = @('SEQ1M Q8T1', 'SEQ1M Q1T1', 'RND4K Q32T1', 'RND4K Q1T1')
+    $titulos = @('Sequencial · fila 8', 'Sequencial · fila 1', 'Aleatório 4K · fila 32', 'Aleatório 4K · fila 1')
+    $descricoes = @('arquivos grandes: copiar, instalar', 'um arquivo grande por vez', 'muitos arquivos pequenos ao mesmo tempo', 'abrir o Windows e programas (o que mais se sente)')
+    $barras = @($null) * 8; $valores = @($null) * 8
+    $fonteValor = New-Object System.Drawing.Font($defaultFontFamily, 12, [System.Drawing.FontStyle]::Bold)
+    $cartoes = @()
+    for ($t = 0; $t -lt 4; $t++) {
+        $k = New-Cartao -X 16 -Y (102 + $t * 86) -Largura 608 -Altura 78 -Titulo $titulos[$t]
+        $desc = New-RotuloNeon -Texto "$($descricoes[$t])  ·  $($nomesTeste[$t])" -X 230 -Y 7 -Largura 364 -Altura 16 -Tamanho 8 -Apagado
+        $desc.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+        $k.Controls.Add($desc)
+        foreach ($lado in 0, 1) {
+            $idx = $t + 4 * $lado; $yy = 30 + 22 * $lado
+            $rot = New-RotuloNeon -Texto $(if ($lado -eq 0) { 'Leitura' } else { 'Gravação' }) -X 14 -Y $yy -Largura 74 -Altura 20 -Apagado
+            $rot.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+            $b = New-Object IdeiaInfo.Neon.Barra
+            $b.Location = New-Object System.Drawing.Point(90, ($yy + 6)); $b.Size = New-Object System.Drawing.Size(360, 8)
+            if ($lado -eq 0) { $b.Cor = $c.Ciano; $b.Cor2 = $c.Violeta } else { $b.Cor = $c.Magenta; $b.Cor2 = $c.Violeta }
+            $val = New-RotuloNeon -Texto "—" -X 460 -Y ($yy - 2) -Largura 134 -Altura 24 -Apagado
+            $val.Font = $fonteValor; $val.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+            $k.Controls.AddRange(@($rot, $b, $val))
+            $barras[$idx] = $b; $valores[$idx] = $val
+        }
+        $cartoes += $k
+    }
+
+    # --- Resultado: etiqueta de status + andamento + veredito ---
+    $cartaoRes = New-Cartao -X 16 -Y 446 -Largura 608 -Altura 130 -Titulo 'Resultado'
+    $chipStatus = New-Object IdeiaInfo.Neon.Etiqueta
+    $chipStatus.Location = New-Object System.Drawing.Point(14, 30); $chipStatus.Height = 24; $chipStatus.Font = $fonteChip
+    $lblStatus = New-RotuloNeon -Texto "" -X 120 -Y 31 -Largura 474 -Altura 22 -Apagado
+    $lblStatus.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+    $lblVeredito = New-RotuloNeon -Texto "" -X 14 -Y 60 -Largura 584 -Altura 66
+    $cartaoRes.Controls.AddRange(@($chipStatus, $lblStatus, $lblVeredito))
+    $definirStatus = {
+        param([string]$Texto, $Cor, [string]$Andamento)
+        $chipStatus.Text = $Texto; $chipStatus.Cor = $Cor
+        $lblStatus.Left = $chipStatus.Right + 10; $lblStatus.Width = 594 - $lblStatus.Left
+        $lblStatus.Text = $Andamento
+    }
+
+    $btnIniciar = New-BotaoJanela -Texto "Iniciar teste  (~2 min)" -X 16 -Y 588 -Largura 190 -Altura 34 -Destaque
+    $btnParar = New-BotaoJanela -Texto "Parar" -X 212 -Y 588 -Largura 100 -Altura 34
+    $btnParar.Enabled = $false
+    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 384 -Y 588 -Largura 136 -Altura 34
+    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 526 -Y 588 -Largura 98 -Altura 34 -Fantasma
+    $btnFechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $w.Controls.AddRange(@($lblUni, $cmb, $lblTam, $cmbTam, $chipConexao, $lblConexao) + $cartoes + @($cartaoRes, $btnIniciar, $btnParar, $btnCopiar, $btnFechar))
+
     $estado = @{ Job = $null; Res = (New-Object 'double[]' 8); Atual = -1; Erro = ''; Fim = $false; Caminho = ''; Unidade = $null; Conexao = $null; Tamanho = 0 }
     for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 300
+    $nomesSata = @{ 1 = 'SATA I (1,5 Gb/s)'; 2 = 'SATA II (3 Gb/s)'; 3 = 'SATA III (6 Gb/s)' }
+    $tetoSata = @{ 1 = 140; 2 = 280; 3 = 560 }   # MB/s que dá para tirar na prática em cada versão do SATA
 
-    $fonteTit = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
-    $fonteRot = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
-    $fonteNum = New-Object System.Drawing.Font("Segoe UI", 22, [System.Drawing.FontStyle]::Bold)
-    $centro = New-Object System.Drawing.StringFormat
-    $centro.Alignment = [System.Drawing.StringAlignment]::Center; $centro.LineAlignment = [System.Drawing.StringAlignment]::Center
-    $direita = New-Object System.Drawing.StringFormat
-    $direita.Alignment = [System.Drawing.StringAlignment]::Far; $direita.LineAlignment = [System.Drawing.StringAlignment]::Center
-    $corBarra = [System.Drawing.Color]::FromArgb(255, 60, 170, 90)
-
+    # Atualiza barras e números a partir de $estado.Res (-1 = ainda não medido)
     $desenhar = {
-        $g.Clear($c.Fundo)
-        $pTexto = New-Object System.Drawing.SolidBrush($c.Texto)
-        $pBotao = New-Object System.Drawing.SolidBrush($c.Botao)
-        $pCelula = New-Object System.Drawing.SolidBrush($c.LogFundo)
-        $pBarra = New-Object System.Drawing.SolidBrush($corBarra)
-        $caneta = New-Object System.Drawing.Pen($c.Borda, 1)
-        $canetaAtual = New-Object System.Drawing.Pen($accentColor, 3)
-        try {
-            $colX = @(124, 348); $colW = 218; $altLinha = 50
-            $g.DrawString("Leitura (MB/s)", $fonteTit, $pTexto, (New-Object System.Drawing.RectangleF($colX[0], 0, $colW, 30)), $centro)
-            $g.DrawString("Gravação (MB/s)", $fonteTit, $pTexto, (New-Object System.Drawing.RectangleF($colX[1], 0, $colW, 30)), $centro)
-            for ($r = 0; $r -lt 4; $r++) {
-                $y = 32 + $r * ($altLinha + 2)
-                $g.FillRectangle($pBotao, 0, $y, 118, $altLinha); $g.DrawRectangle($caneta, 0, $y, 118, $altLinha)
-                $g.DrawString($rotulos[$r], $fonteRot, $pTexto, (New-Object System.Drawing.RectangleF(0, $y, 118, $altLinha)), $centro)
-                for ($col = 0; $col -lt 2; $col++) {
-                    $idx = $r + $col * 4; $x = $colX[$col]
-                    $g.FillRectangle($pCelula, $x, $y, $colW, $altLinha)
-                    $v = $estado.Res[$idx]
-                    if ($v -ge 0) {
-                        # barra em escala logarítmica (1 a 10.000 MB/s), como a do Crystal
-                        $frac = [math]::Min(1, [math]::Log10([math]::Max(1, $v)) / 4)
-                        $g.FillRectangle($pBarra, ($x + 2), ($y + $altLinha - 7), [int](($colW - 4) * $frac), 5)
-                        $g.DrawString(("{0:N2}" -f $v), $fonteNum, $pTexto, (New-Object System.Drawing.RectangleF($x, $y, ($colW - 8), $altLinha)), $direita)
-                    } else {
-                        $g.DrawString("-", $fonteNum, $pTexto, (New-Object System.Drawing.RectangleF($x, $y, ($colW - 8), $altLinha)), $direita)
-                    }
-                    if ($estado.Atual -eq $idx) { $g.DrawRectangle($canetaAtual, ($x + 1), ($y + 1), ($colW - 3), ($altLinha - 3)) }
-                    else { $g.DrawRectangle($caneta, $x, $y, $colW, $altLinha) }
-                }
-            }
-        } finally { $pTexto.Dispose(); $pBotao.Dispose(); $pCelula.Dispose(); $pBarra.Dispose(); $caneta.Dispose(); $canetaAtual.Dispose() }
-        $pic.Invalidate()
+        $maior = ($estado.Res | Measure-Object -Maximum).Maximum
+        if ($maior -gt $barras[0].Maximo * 0.97) { foreach ($b in $barras) { $b.Maximo = $maior * 1.1 } }
+        for ($i = 0; $i -lt 8; $i++) {
+            $v = $estado.Res[$i]
+            $barras[$i].Valor = [math]::Max(0, $v)
+            if ($v -ge 0) { $valores[$i].Text = ("{0:N1} MB/s" -f $v); $valores[$i].ForeColor = $(if ($estado.Atual -eq $i) { $c.Ciano } else { $c.Texto }) }
+            elseif ($estado.Atual -eq $i) { $valores[$i].Text = "testando..."; $valores[$i].ForeColor = $c.Ciano }
+            else { $valores[$i].Text = "—"; $valores[$i].ForeColor = $c.Apagado }
+        }
     }
 
     $mostrarConexao = {
         $u = $unidades[$cmb.SelectedIndex]
         $estado.Conexao = $null
-        if ($u.Bus -eq 'NVMe') { $lblConexao.Text = "Conexão: NVMe (PCIe)"; $lblConexao.ForeColor = $c.Texto; return }
-        if ($u.Bus -eq 'USB') { $lblConexao.Text = "Conexão: USB (a velocidade depende da porta e do cabo USB)"; $lblConexao.ForeColor = $c.Texto; return }
-        $cx = if ($u.Disco -ne $null) { Get-ConexaoSata -Numero $u.Disco } else { $null }
-        $estado.Conexao = $cx
-        if ($cx) {
-            $lblConexao.Text = "Conexão SATA: $($cx.Texto)"
-            $lblConexao.ForeColor = if ($cx.Atual -ge 1 -and $cx.Atual -lt $cx.Max) { $c.Aviso } else { $c.Texto }
-        } else { $lblConexao.Text = "Conexão: $($u.Bus) (velocidade da conexão não informada pelo disco)"; $lblConexao.ForeColor = $c.Texto }
+        # escala das barras conforme o tipo de disco/conexão e marca do teto da conexão
+        $max = if ($u.Bus -eq 'NVMe') { 3500 } elseif ($u.Bus -eq 'USB') { 450 } elseif ($u.Tipo -eq 'HDD') { 250 } else { 600 }
+        $marca = -1
+        if ($u.Bus -eq 'NVMe') { $chipConexao.Text = 'NVMe · PCIe'; $chipConexao.Cor = $c.Ciano; $lblConexao.Text = 'SSD ligado direto no PCIe' }
+        elseif ($u.Bus -eq 'USB') { $chipConexao.Text = 'USB'; $chipConexao.Cor = $c.Ciano; $lblConexao.Text = 'a velocidade depende da porta e do cabo USB' }
+        else {
+            $cx = if ($u.Disco -ne $null) { Get-ConexaoSata -Numero $u.Disco } else { $null }
+            $estado.Conexao = $cx
+            if ($cx -and $cx.Atual -ge 1 -and $cx.Atual -le 3) {
+                $chipConexao.Text = $nomesSata[$cx.Atual]
+                if ($u.Tipo -ne 'HDD') { $marca = $tetoSata[$cx.Atual] }
+                if ($cx.Atual -lt $cx.Max) { $chipConexao.Cor = $c.Ambar; $lblConexao.Text = "o disco suporta $($nomesSata[$cx.Max]): a placa ou a porta estão limitando" }
+                else { $chipConexao.Cor = $c.Verde; $lblConexao.Text = 'conexão na velocidade máxima do disco' }
+            } else { $chipConexao.Text = $(if ($u.Bus) { $u.Bus } else { '?' }); $chipConexao.Cor = $c.Apagado; $lblConexao.Text = 'velocidade da conexão não informada pelo disco' }
+        }
+        $lblConexao.Left = $chipConexao.Right + 10; $lblConexao.Width = 624 - $lblConexao.Left
+        for ($i = 0; $i -lt 8; $i++) { $barras[$i].Maximo = $max; $barras[$i].Marca = $(if ($i % 4 -lt 2) { $marca } else { -1 }) }
     }
 
     $avaliar = {
-        # Veredito simples a partir do sequencial (SEQ1M Q8T1 leitura) e do aleatório 4K Q1T1 leitura
+        # Veredito a partir do sequencial (fila 8, leitura), do aleatório 4K fila 1 e da conexão
         $u = $estado.Unidade; $seq = $estado.Res[0]; $rnd = $estado.Res[3]; $cx = $estado.Conexao
         $frases = @(); $nivel = 'BOM'
-        if ($cx -and $cx.Atual -ge 1 -and $cx.Atual -lt $cx.Max) {
-            $frases += "A conexão SATA está abaixo do que o disco suporta: teste outra porta SATA ou outro cabo."; $nivel = 'ATENÇÃO'
+        $limitado = $cx -and $cx.Atual -ge 1 -and $cx.Atual -lt $cx.Max
+        if ($limitado) {
+            $nivel = 'ATENÇÃO'; $teto = $tetoSata[$cx.Atual]
+            $frases += "Ligado em $($nomesSata[$cx.Atual]) (até uns $teto MB/s), mas o disco suporta $($nomesSata[$cx.Max])."
+            if ($u.Tipo -eq 'SSD' -and $seq -ge 0.8 * $teto) { $frases += "O SSD está no teto da conexão: a lentidão no sequencial é da conexão, não do SSD." }
+            $frases += "Se a placa tiver portas SATA III (de outra cor ou marcadas 6 Gb/s), troque de porta; se só tiver SATA II (ex.: chipsets H61 e G41), esse é o máximo dela."
         }
         if ($u.Tipo -eq 'SSD' -and $u.Bus -eq 'NVMe') {
             if ($seq -lt 1000) { $frases += "Leitura sequencial baixa para NVMe (o comum é acima de 1.500 MB/s)."; $nivel = 'ATENÇÃO' }
             else { $frases += "Velocidade normal para SSD NVMe." }
         } elseif ($u.Tipo -eq 'SSD' -and $u.Bus -ne 'USB') {
-            $limiteSata = if ($cx -and $cx.Atual -eq 2) { 200 } elseif ($cx -and $cx.Atual -eq 1) { 100 } else { 400 }
-            if ($seq -lt $limiteSata) {
-                $frases += "Leitura sequencial abaixo do esperado para SSD SATA (o normal em SATA III é 450 a 560 MB/s). Pode ser SSD de linha barata ou sem cache DRAM, disco quase cheio ou desgaste."
+            if ($limitado) {
+                if ($seq -lt 0.6 * $tetoSata[$cx.Atual]) { $frases += "Mesmo para essa conexão a leitura está baixa: o SSD também está lento." }
+            } elseif ($seq -lt 400) {
+                $frases += "Leitura sequencial abaixo do esperado para SSD SATA III (o normal é 450 a 560 MB/s). Pode ser SSD de linha barata ou sem cache DRAM, disco quase cheio ou desgaste."
                 $nivel = 'ATENÇÃO'
             } else { $frases += "Leitura sequencial normal para SSD SATA." }
-            if ($rnd -ge 0 -and $rnd -lt 15) { $frases += "Leitura aleatória 4K baixa ($('{0:N1}' -f $rnd) MB/s): é o que mais pesa na lentidão do Windows."; $nivel = 'ATENÇÃO' }
+            if ($rnd -ge 0 -and $rnd -lt 15) { $frases += "Aleatório 4K fila 1 baixo ($('{0:N1}' -f $rnd) MB/s): é o que mais pesa na lentidão do Windows."; $nivel = 'ATENÇÃO' }
         } elseif ($u.Tipo -eq 'HDD') {
             if ($seq -lt 60) { $frases += "HD lento (o normal é 80 a 200 MB/s no sequencial)."; $nivel = 'ATENÇÃO' }
             else { $frases += "Velocidade normal para HD. Para o Windows ficar rápido, só trocando por SSD." }
@@ -3011,18 +3564,20 @@ function Show-VelocidadeDisco {
         $estado.Atual = -1; & $desenhar
         $btnIniciar.Enabled = $true; $cmb.Enabled = $true; $cmbTam.Enabled = $true; $btnParar.Enabled = $false
         if ($estado.Erro) {
-            $lblStatus.Text = "Não foi possível testar."
-            $lblVeredito.Text = $estado.Erro; $lblVeredito.ForeColor = $c.Aviso
+            & $definirStatus 'ERRO' $c.Vermelho 'Não foi possível testar.'
+            $lblVeredito.Text = $estado.Erro
             Add-Log "Velocidade do disco: $($estado.Erro)" -Type "Error"; return
         }
-        if ($motivo -ne 'fim') { $lblStatus.Text = "Teste interrompido."; Add-Log "Teste de velocidade interrompido." -Type "Warning"; return }
-        $lblStatus.Text = "Concluído."
+        if ($motivo -ne 'fim') { & $definirStatus 'PARADO' $c.Apagado 'Teste interrompido.'; Add-Log "Teste de velocidade interrompido." -Type "Warning"; return }
         $r = & $avaliar
-        $lblVeredito.Text = "$($r[0]): $($r[1])"
-        $lblVeredito.ForeColor = if ($r[0] -eq 'BOM') { [System.Drawing.Color]::FromArgb(255, 60, 170, 90) } else { $c.Aviso }
+        & $definirStatus $r[0] $(if ($r[0] -eq 'BOM') { $c.Verde } else { $c.Ambar }) 'Concluído.'
+        $lblVeredito.Text = $r[1]
         $resumo = (0..3 | ForEach-Object { "{0} {1:N0}/{2:N0}" -f $nomesTeste[$_], $estado.Res[$_], $estado.Res[$_ + 4] }) -join ' | '
         Add-Log "Velocidade $($estado.Unidade.Letra): (leitura/gravação MB/s) $resumo" -Type $(if ($r[0] -eq 'BOM') { 'Success' } else { 'Warning' })
     }
+
+    & $definirStatus 'PRONTO' $c.Apagado ''
+    $lblVeredito.Text = "Grava um arquivo temporário na unidade e apaga no fim. Feche os programas e não use o PC durante o teste."
 
     $timer.Add_Tick({
         if (-not $estado.Job) { return }
@@ -3189,7 +3744,7 @@ public static class BancoVelocidade {
         for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
         $estado.Erro = ''; $estado.Fim = $false; $estado.Atual = -1; $estado.Unidade = $u; $estado.Tamanho = $tam
         $estado.Caminho = "$($u.Letra):\IdeiaInfo_velocidade.tmp"
-        $lblVeredito.Text = ""; $lblStatus.Text = "Iniciando..."
+        $lblVeredito.Text = ""; & $definirStatus 'TESTANDO' $c.Ciano 'Iniciando...'
         & $desenhar
         $btnIniciar.Enabled = $false; $cmb.Enabled = $false; $cmbTam.Enabled = $false; $btnParar.Enabled = $true
         $estado.Job = Start-Job -ScriptBlock $bancada -ArgumentList $estado.Caminho, $tam, 3, 4.0
@@ -3198,19 +3753,19 @@ public static class BancoVelocidade {
     })
     $btnParar.Add_Click({ if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue } })
     $btnCopiar.Add_Click({
-        $t = "VELOCIDADE DO DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`n$($lblConexao.Text)`r`nArquivo de teste: $($cmbTam.Text)`r`n`r`n"
+        $t = "VELOCIDADE DO DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`nConexão: $($chipConexao.Text) - $($lblConexao.Text)`r`nArquivo de teste: $($cmbTam.Text)`r`n`r`n"
         $t += "{0,-12} {1,14} {2,14}`r`n" -f 'Teste', 'Leitura MB/s', 'Gravação MB/s'
         for ($i = 0; $i -lt 4; $i++) {
             $l = if ($estado.Res[$i] -ge 0) { '{0:N2}' -f $estado.Res[$i] } else { '-' }
             $e = if ($estado.Res[$i + 4] -ge 0) { '{0:N2}' -f $estado.Res[$i + 4] } else { '-' }
             $t += "{0,-12} {1,14} {2,14}`r`n" -f $nomesTeste[$i], $l, $e
         }
-        if ($lblVeredito.Text) { $t += "`r`n$($lblVeredito.Text)`r`n" }
+        if ($chipStatus.Text -notin 'PRONTO', 'TESTANDO') { $t += "`r`n$($chipStatus.Text): $($lblVeredito.Text)`r`n" }
         [System.Windows.Forms.Clipboard]::SetText($t); Add-Log "Resultado do teste de velocidade copiado." -Type "Success"
     })
     $cmb.Add_SelectedIndexChanged({
         for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
-        $lblVeredito.Text = ""; & $mostrarConexao; & $desenhar
+        & $definirStatus 'PRONTO' $c.Apagado ''; & $mostrarConexao; & $desenhar
     })
     $w.Add_FormClosing({
         param($s, $e)
@@ -3224,8 +3779,7 @@ public static class BancoVelocidade {
     $cmb.SelectedIndex = $sistema
     Add-Log "Teste de velocidade do disco aberto."
     [void]$w.ShowDialog((Get-JanelaDona))
-    $timer.Dispose(); $fonteTit.Dispose(); $fonteRot.Dispose(); $fonteNum.Dispose(); $centro.Dispose(); $direita.Dispose()
-    $g.Dispose(); $bmp.Dispose(); $w.Dispose()
+    $timer.Dispose(); $fonteChip.Dispose(); $fonteValor.Dispose(); $w.Dispose()
 }
 
 # #############################################################################
