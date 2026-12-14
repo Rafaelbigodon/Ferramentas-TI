@@ -3014,15 +3014,16 @@ public static class LinkSata {
 
 function Test-TabelaNvmeRaid {
     # A tabela SMART que o driver de RAID (Intel RST / VMD) monta para um NVMe tem sempre 5, 174 e 232, não tem 194
-    # e todos os "Pior" vêm zerados (num SATA de verdade o Pior nunca é 0).
+    # e o "Pior" do 5 e do 174 vem zerado (num SATA de verdade o Pior do 5 nunca é 0; o 190 e o 232 podem ter Pior preenchido).
     param([byte[]]$v)
     if (-not $v) { return $false }
-    $ids = @(); $piorZero = $true
+    $pior = @{}
     for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) {
         $id = [int]$v[$k]; if ($id -eq 0) { continue }
-        $ids += $id; if ($v[$k + 4] -ne 0) { $piorZero = $false }
+        $pior[$id] = [int]$v[$k + 4]
     }
-    return ($piorZero -and (5 -in $ids) -and (174 -in $ids) -and (232 -in $ids) -and -not (194 -in $ids))
+    return ($pior.ContainsKey(5) -and $pior.ContainsKey(174) -and $pior.ContainsKey(232) -and -not $pior.ContainsKey(194) -and
+            $pior[5] -eq 0 -and $pior[174] -eq 0)
 }
 
 function Get-SaudeNvme {
