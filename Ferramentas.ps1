@@ -1573,6 +1573,7 @@ function Show-MaisFerramentas {
         ) },
         @{ Titulo = "DISCO"; Itens = @(
             @{ Texto = "Teste de Disco (SMART)"; Dica = "Mostra o SMART detalhado e faz teste de leitura da superfície (rápido ou completo), estilo HD Scan."; Acao = { Show-TesteDisco } },
+            @{ Texto = "Velocidade do Disco"; Dica = "Mede leitura e gravação como o CrystalDiskMark (sequencial e aleatório) e mostra a velocidade da conexão SATA."; Acao = { Show-VelocidadeDisco } },
             @{ Texto = "Verificar Disco (chkdsk)"; Dica = "Verifica a unidade C: agora ou agenda a correção (chkdsk /f ou /r) para o próximo reinício."; Acao = { Start-VerificarDisco } },
             @{ Texto = "Otimizar Disco"; Dica = "SSD: faz o TRIM. HD: desfragmenta. Em todas as unidades internas."; Acao = { Start-OtimizarDisco } }
         ) },
@@ -2373,6 +2374,72 @@ namespace IdeiaInfo {
 # # V112: TESTE DE DISCO (SMART detalhado + leitura da superfície)
 # # Nativo, sem programa de terceiros. Só LÊ o disco, nunca grava.
 # #############################################################################
+function Get-ConexaoSata {
+    # V113: velocidade da conexão SATA (como o "SATA/300 | SATA/600" do CrystalDiskInfo).
+    # Lê o IDENTIFY DEVICE do disco: palavra 76 = velocidades que o disco suporta, 77 = velocidade negociada agora.
+    param([int]$Numero)
+    try {
+        if (-not ('IdeiaInfo.LinkSata' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace IdeiaInfo {
+public static class LinkSata {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sec, uint d, uint f, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle h, uint codigo, byte[] entrada, int tamEntrada, byte[] saida, int tamSaida, out int devolvidos, IntPtr ov);
+    // Devolve as 256 palavras do IDENTIFY DEVICE (ATA) ou null
+    public static ushort[] Identificar(int disco) {
+        using (SafeFileHandle h = CreateFile(@"\\.\PhysicalDrive" + disco, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (h.IsInvalid) return null;
+            int ret;
+            // 1) IOCTL_ATA_PASS_THROUGH (estrutura ATA_PASS_THROUGH_EX + 512 bytes de dados)
+            int st = IntPtr.Size == 8 ? 48 : 40;
+            int tarefa = IntPtr.Size == 8 ? 40 : 32;
+            byte[] b = new byte[st + 512];
+            BitConverter.GetBytes((ushort)st).CopyTo(b, 0);
+            BitConverter.GetBytes((ushort)0x03).CopyTo(b, 2);   // DRDY_REQUIRED | DATA_IN
+            BitConverter.GetBytes(512).CopyTo(b, 8);            // DataTransferLength
+            BitConverter.GetBytes(3).CopyTo(b, 12);             // TimeOutValue (s)
+            if (IntPtr.Size == 8) BitConverter.GetBytes((long)st).CopyTo(b, 24); else BitConverter.GetBytes(st).CopyTo(b, 20);
+            b[tarefa + 6] = 0xEC;                               // IDENTIFY DEVICE
+            if (DeviceIoControl(h, 0x0004D02C, b, b.Length, b, b.Length, out ret, IntPtr.Zero) && ret >= st + 512 && (b[tarefa + 6] & 0x01) == 0)
+                return Palavras(b, st);
+            // 2) SMART_RCV_DRIVE_DATA com IDENTIFY (drivers que não aceitam o pass-through)
+            byte[] e = new byte[33];
+            BitConverter.GetBytes(512).CopyTo(e, 0);
+            e[5] = 1; e[6] = 1; e[9] = 0xA0; e[10] = 0xEC;
+            byte[] s = new byte[16 + 512];
+            if (DeviceIoControl(h, 0x0007C088, e, e.Length, s, s.Length, out ret, IntPtr.Zero) && ret >= 16 + 512)
+                return Palavras(s, 16);
+            return null;
+        }
+    }
+    static ushort[] Palavras(byte[] b, int ini) {
+        ushort[] w = new ushort[256];
+        for (int i = 0; i < 256; i++) w[i] = BitConverter.ToUInt16(b, ini + i * 2);
+        return w;
+    }
+}
+}
+'@
+        }
+        $w = [IdeiaInfo.LinkSata]::Identificar($Numero)
+        if (-not $w) { return $null }
+        $cap = [int]$w[76]; if ($cap -eq 0 -or $cap -eq 0xFFFF) { return $null }
+        $max = if ($cap -band 8) { 3 } elseif ($cap -band 4) { 2 } elseif ($cap -band 2) { 1 } else { 0 }
+        if ($max -eq 0) { return $null }
+        $w77 = [int]$w[77]; $atual = if ($w77 -ne 0 -and $w77 -ne 0xFFFF) { ($w77 -shr 1) -band 7 } else { 0 }
+        $nome = @{ 1 = '1,5 Gb/s (SATA I)'; 2 = '3 Gb/s (SATA II)'; 3 = '6 Gb/s (SATA III)' }
+        $texto = if ($atual -ge 1 -and $atual -le 3) {
+            "conectado em $($nome[$atual])" + $(if ($atual -lt $max) { ", mas o disco suporta $($nome[$max]): porta, cabo ou placa limitando" } else { '' })
+        } else { "o disco suporta $($nome[$max]) (velocidade atual não informada)" }
+        return @{ Atual = $atual; Max = $max; Texto = $texto }
+    } catch { return $null }
+}
+
 function Get-VidaDosBytes {
     # Calcula a vida restante do SSD a partir da tabela SMART crua (VendorSpecific), conforme a família da controladora.
     # Cada fabricante usa números diferentes; usar o atributo errado dá "0% de desgaste" em SSD gasto.
@@ -2432,6 +2499,7 @@ function Get-SmartDisco {
     if ($pd) {
         L ("Modelo: {0}    Serial: {1}" -f $pd.FriendlyName, "$($pd.SerialNumber)".Trim())
         L ("Tipo: {0}  |  Conexão: {1}  |  Tamanho: {2:N0} GB  |  Saúde pelo Windows: {3}" -f $pd.MediaType, $pd.BusType, ($pd.Size / 1GB), $pd.HealthStatus)
+        if ("$($pd.BusType)" -notin 'NVMe', 'USB') { $cx = Get-ConexaoSata -Numero $Numero; if ($cx) { L ("Conexão SATA: " + $cx.Texto) } }
         switch ("$($pd.HealthStatus)") { 'Healthy' { $status = 'BOM' } 'Warning' { $status = 'ATENÇÃO'; $motivos += 'o Windows marcou o disco com aviso' } 'Unhealthy' { $status = 'RUIM'; $motivos += 'o Windows marcou o disco como com defeito' } }
         try {
             $r = $pd | Get-StorageReliabilityCounter -ErrorAction Stop
@@ -2775,6 +2843,389 @@ public static class LeitorDisco {
     Add-Log "Teste de disco aberto."
     [void]$w.ShowDialog((Get-JanelaDona))
     $timer.Dispose(); $g.Dispose(); $bmp.Dispose(); $w.Dispose()
+}
+
+# #############################################################################
+# # V113: VELOCIDADE DO DISCO (nativo, no estilo do CrystalDiskMark)
+# #############################################################################
+# Mesmos 4 testes do CrystalDiskMark, em leitura e gravação, num arquivo temporário sem cache do Windows.
+# MB/s = 1.000.000 bytes por segundo (igual ao Crystal), para dar para comparar os números.
+function Show-VelocidadeDisco {
+    $volumes = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and "$($_.DriveType)" -in 'Fixed', 'Removable' -and $_.Size -gt 0 } | Sort-Object DriveLetter)
+    if ($volumes.Count -eq 0) { Add-Log "Nenhuma unidade encontrada para testar." -Type "Error"; return }
+    $fisicos = @{}
+    foreach ($p in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) { $fisicos["$($p.DeviceId)"] = $p }
+    $letraSistema = "$env:SystemDrive".TrimEnd(':')
+    $unidades = @()
+    foreach ($v in $volumes) {
+        $num = $null
+        try { $num = (Get-Partition -DriveLetter $v.DriveLetter -ErrorAction Stop | Select-Object -First 1).DiskNumber } catch {}
+        $pd = if ($num -ne $null) { $fisicos["$num"] } else { $null }
+        $unidades += @{ Letra = "$($v.DriveLetter)"; Livre = [long]$v.SizeRemaining; Total = [long]$v.Size; Disco = $num
+                        Nome = $(if ($pd) { "$($pd.FriendlyName)" } else { '?' }); Bus = $(if ($pd) { "$($pd.BusType)" } else { '' }); Tipo = $(if ($pd) { "$($pd.MediaType)" -replace 'Unspecified', '?' } else { '?' }) }
+    }
+
+    $c = Get-CoresTema
+    $w = New-JanelaAuxiliar -Titulo "Velocidade do Disco (estilo CrystalDiskMark)" -Largura 600 -Altura 470
+    $w.StartPosition = "CenterScreen"
+
+    $lblUni = New-Object System.Windows.Forms.Label
+    $lblUni.Location = New-Object System.Drawing.Point(16, 17); $lblUni.AutoSize = $true; $lblUni.Text = "Unidade:"
+    $cmb = New-Object System.Windows.Forms.ComboBox
+    $cmb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $cmb.Location = New-Object System.Drawing.Point(80, 13); $cmb.Size = New-Object System.Drawing.Size(354, 24)
+    foreach ($u in $unidades) {
+        $sis = if ($u.Letra -eq $letraSistema) { '  [Windows]' } else { '' }
+        [void]$cmb.Items.Add(("{0}:  {1}  ({2}, {3})  {4:N0} GB livres{5}" -f $u.Letra, $u.Nome, $u.Tipo, $u.Bus, ($u.Livre / 1GB), $sis))
+    }
+    $cmb.DropDownWidth = 480
+    $lblTam = New-Object System.Windows.Forms.Label
+    $lblTam.Location = New-Object System.Drawing.Point(444, 17); $lblTam.AutoSize = $true; $lblTam.Text = "Arquivo:"
+    $cmbTam = New-Object System.Windows.Forms.ComboBox
+    $cmbTam.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $cmbTam.Location = New-Object System.Drawing.Point(500, 13); $cmbTam.Size = New-Object System.Drawing.Size(84, 24)
+    $tamanhos = @(256MB, 1GB, 4GB)
+    [void]$cmbTam.Items.AddRange(@('256 MB', '1 GB', '4 GB')); $cmbTam.SelectedIndex = 1
+
+    $lblConexao = New-Object System.Windows.Forms.Label
+    $lblConexao.Location = New-Object System.Drawing.Point(16, 46); $lblConexao.Size = New-Object System.Drawing.Size(568, 20)
+
+    $pic = New-Object System.Windows.Forms.PictureBox
+    $pic.Location = New-Object System.Drawing.Point(16, 72); $pic.Size = New-Object System.Drawing.Size(568, 240)
+    $bmp = New-Object System.Drawing.Bitmap($pic.Width, $pic.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
+    $pic.Image = $bmp
+
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Location = New-Object System.Drawing.Point(16, 320); $lblStatus.Size = New-Object System.Drawing.Size(568, 20)
+    $lblStatus.Text = "Grava um arquivo temporário e apaga no fim. Não use o PC durante o teste."
+    $lblVeredito = New-Object System.Windows.Forms.Label
+    $lblVeredito.Location = New-Object System.Drawing.Point(16, 344); $lblVeredito.Size = New-Object System.Drawing.Size(568, 70)
+    $lblVeredito.Font = New-Object System.Drawing.Font($defaultFontFamily, 9.5, [System.Drawing.FontStyle]::Bold)
+
+    $btnIniciar = New-BotaoJanela -Texto "Iniciar (~2 min)" -X 16 -Y 424 -Largura 150 -Altura 32 -Destaque
+    $btnParar = New-BotaoJanela -Texto "Parar" -X 172 -Y 424 -Largura 100 -Altura 32
+    $btnParar.Enabled = $false
+    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 348 -Y 424 -Largura 130 -Altura 32
+    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 484 -Y 424 -Largura 100 -Altura 32
+    $btnFechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
+    $w.Controls.AddRange(@($lblUni, $cmb, $lblTam, $cmbTam, $lblConexao, $pic, $lblStatus, $lblVeredito, $btnIniciar, $btnParar, $btnCopiar, $btnFechar))
+
+    # Testes na ordem do CrystalDiskMark. Índices 0-3 = leitura, 4-7 = gravação.
+    $rotulos = @("SEQ1M`nQ8T1", "SEQ1M`nQ1T1", "RND4K`nQ32T1", "RND4K`nQ1T1")
+    $nomesTeste = @('SEQ1M Q8T1', 'SEQ1M Q1T1', 'RND4K Q32T1', 'RND4K Q1T1')
+    $estado = @{ Job = $null; Res = (New-Object 'double[]' 8); Atual = -1; Erro = ''; Fim = $false; Caminho = ''; Unidade = $null; Conexao = $null; Tamanho = 0 }
+    for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 300
+
+    $fonteTit = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $fonteRot = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $fonteNum = New-Object System.Drawing.Font("Segoe UI", 22, [System.Drawing.FontStyle]::Bold)
+    $centro = New-Object System.Drawing.StringFormat
+    $centro.Alignment = [System.Drawing.StringAlignment]::Center; $centro.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $direita = New-Object System.Drawing.StringFormat
+    $direita.Alignment = [System.Drawing.StringAlignment]::Far; $direita.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $corBarra = [System.Drawing.Color]::FromArgb(255, 60, 170, 90)
+
+    $desenhar = {
+        $g.Clear($c.Fundo)
+        $pTexto = New-Object System.Drawing.SolidBrush($c.Texto)
+        $pBotao = New-Object System.Drawing.SolidBrush($c.Botao)
+        $pCelula = New-Object System.Drawing.SolidBrush($c.LogFundo)
+        $pBarra = New-Object System.Drawing.SolidBrush($corBarra)
+        $caneta = New-Object System.Drawing.Pen($c.Borda, 1)
+        $canetaAtual = New-Object System.Drawing.Pen($accentColor, 3)
+        try {
+            $colX = @(124, 348); $colW = 218; $altLinha = 50
+            $g.DrawString("Leitura (MB/s)", $fonteTit, $pTexto, (New-Object System.Drawing.RectangleF($colX[0], 0, $colW, 30)), $centro)
+            $g.DrawString("Gravação (MB/s)", $fonteTit, $pTexto, (New-Object System.Drawing.RectangleF($colX[1], 0, $colW, 30)), $centro)
+            for ($r = 0; $r -lt 4; $r++) {
+                $y = 32 + $r * ($altLinha + 2)
+                $g.FillRectangle($pBotao, 0, $y, 118, $altLinha); $g.DrawRectangle($caneta, 0, $y, 118, $altLinha)
+                $g.DrawString($rotulos[$r], $fonteRot, $pTexto, (New-Object System.Drawing.RectangleF(0, $y, 118, $altLinha)), $centro)
+                for ($col = 0; $col -lt 2; $col++) {
+                    $idx = $r + $col * 4; $x = $colX[$col]
+                    $g.FillRectangle($pCelula, $x, $y, $colW, $altLinha)
+                    $v = $estado.Res[$idx]
+                    if ($v -ge 0) {
+                        # barra em escala logarítmica (1 a 10.000 MB/s), como a do Crystal
+                        $frac = [math]::Min(1, [math]::Log10([math]::Max(1, $v)) / 4)
+                        $g.FillRectangle($pBarra, ($x + 2), ($y + $altLinha - 7), [int](($colW - 4) * $frac), 5)
+                        $g.DrawString(("{0:N2}" -f $v), $fonteNum, $pTexto, (New-Object System.Drawing.RectangleF($x, $y, ($colW - 8), $altLinha)), $direita)
+                    } else {
+                        $g.DrawString("-", $fonteNum, $pTexto, (New-Object System.Drawing.RectangleF($x, $y, ($colW - 8), $altLinha)), $direita)
+                    }
+                    if ($estado.Atual -eq $idx) { $g.DrawRectangle($canetaAtual, ($x + 1), ($y + 1), ($colW - 3), ($altLinha - 3)) }
+                    else { $g.DrawRectangle($caneta, $x, $y, $colW, $altLinha) }
+                }
+            }
+        } finally { $pTexto.Dispose(); $pBotao.Dispose(); $pCelula.Dispose(); $pBarra.Dispose(); $caneta.Dispose(); $canetaAtual.Dispose() }
+        $pic.Invalidate()
+    }
+
+    $mostrarConexao = {
+        $u = $unidades[$cmb.SelectedIndex]
+        $estado.Conexao = $null
+        if ($u.Bus -eq 'NVMe') { $lblConexao.Text = "Conexão: NVMe (PCIe)"; $lblConexao.ForeColor = $c.Texto; return }
+        if ($u.Bus -eq 'USB') { $lblConexao.Text = "Conexão: USB (a velocidade depende da porta e do cabo USB)"; $lblConexao.ForeColor = $c.Texto; return }
+        $cx = if ($u.Disco -ne $null) { Get-ConexaoSata -Numero $u.Disco } else { $null }
+        $estado.Conexao = $cx
+        if ($cx) {
+            $lblConexao.Text = "Conexão SATA: $($cx.Texto)"
+            $lblConexao.ForeColor = if ($cx.Atual -ge 1 -and $cx.Atual -lt $cx.Max) { $c.Aviso } else { $c.Texto }
+        } else { $lblConexao.Text = "Conexão: $($u.Bus) (velocidade da conexão não informada pelo disco)"; $lblConexao.ForeColor = $c.Texto }
+    }
+
+    $avaliar = {
+        # Veredito simples a partir do sequencial (SEQ1M Q8T1 leitura) e do aleatório 4K Q1T1 leitura
+        $u = $estado.Unidade; $seq = $estado.Res[0]; $rnd = $estado.Res[3]; $cx = $estado.Conexao
+        $frases = @(); $nivel = 'BOM'
+        if ($cx -and $cx.Atual -ge 1 -and $cx.Atual -lt $cx.Max) {
+            $frases += "A conexão SATA está abaixo do que o disco suporta: teste outra porta SATA ou outro cabo."; $nivel = 'ATENÇÃO'
+        }
+        if ($u.Tipo -eq 'SSD' -and $u.Bus -eq 'NVMe') {
+            if ($seq -lt 1000) { $frases += "Leitura sequencial baixa para NVMe (o comum é acima de 1.500 MB/s)."; $nivel = 'ATENÇÃO' }
+            else { $frases += "Velocidade normal para SSD NVMe." }
+        } elseif ($u.Tipo -eq 'SSD' -and $u.Bus -ne 'USB') {
+            $limiteSata = if ($cx -and $cx.Atual -eq 2) { 200 } elseif ($cx -and $cx.Atual -eq 1) { 100 } else { 400 }
+            if ($seq -lt $limiteSata) {
+                $frases += "Leitura sequencial abaixo do esperado para SSD SATA (o normal em SATA III é 450 a 560 MB/s). Pode ser SSD de linha barata ou sem cache DRAM, disco quase cheio ou desgaste."
+                $nivel = 'ATENÇÃO'
+            } else { $frases += "Leitura sequencial normal para SSD SATA." }
+            if ($rnd -ge 0 -and $rnd -lt 15) { $frases += "Leitura aleatória 4K baixa ($('{0:N1}' -f $rnd) MB/s): é o que mais pesa na lentidão do Windows."; $nivel = 'ATENÇÃO' }
+        } elseif ($u.Tipo -eq 'HDD') {
+            if ($seq -lt 60) { $frases += "HD lento (o normal é 80 a 200 MB/s no sequencial)."; $nivel = 'ATENÇÃO' }
+            else { $frases += "Velocidade normal para HD. Para o Windows ficar rápido, só trocando por SSD." }
+        } else { $frases += "Compare com a velocidade anunciada pelo fabricante do disco." }
+        return @($nivel, ($frases -join ' '))
+    }
+
+    $finalizar = {
+        param([string]$motivo)
+        $timer.Stop()
+        if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue; Remove-Job $estado.Job -Force -ErrorAction SilentlyContinue; $estado.Job = $null }
+        # O arquivo se apaga sozinho ao fechar (DELETE_ON_CLOSE); isto é só garantia
+        if ($estado.Caminho -and (Test-Path -LiteralPath $estado.Caminho)) { Remove-Item -LiteralPath $estado.Caminho -Force -ErrorAction SilentlyContinue }
+        $estado.Atual = -1; & $desenhar
+        $btnIniciar.Enabled = $true; $cmb.Enabled = $true; $cmbTam.Enabled = $true; $btnParar.Enabled = $false
+        if ($estado.Erro) {
+            $lblStatus.Text = "Não foi possível testar."
+            $lblVeredito.Text = $estado.Erro; $lblVeredito.ForeColor = $c.Aviso
+            Add-Log "Velocidade do disco: $($estado.Erro)" -Type "Error"; return
+        }
+        if ($motivo -ne 'fim') { $lblStatus.Text = "Teste interrompido."; Add-Log "Teste de velocidade interrompido." -Type "Warning"; return }
+        $lblStatus.Text = "Concluído."
+        $r = & $avaliar
+        $lblVeredito.Text = "$($r[0]): $($r[1])"
+        $lblVeredito.ForeColor = if ($r[0] -eq 'BOM') { [System.Drawing.Color]::FromArgb(255, 60, 170, 90) } else { $c.Aviso }
+        $resumo = (0..3 | ForEach-Object { "{0} {1:N0}/{2:N0}" -f $nomesTeste[$_], $estado.Res[$_], $estado.Res[$_ + 4] }) -join ' | '
+        Add-Log "Velocidade $($estado.Unidade.Letra): (leitura/gravação MB/s) $resumo" -Type $(if ($r[0] -eq 'BOM') { 'Success' } else { 'Warning' })
+    }
+
+    $timer.Add_Tick({
+        if (-not $estado.Job) { return }
+        foreach ($item in @(Receive-Job -Job $estado.Job -ErrorAction SilentlyContinue 2>&1)) {
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $estado.Erro = $item.Exception.Message; continue }
+            $s = "$item"
+            if ($s.StartsWith('P|')) { $p = $s.Split('|', 3); $estado.Atual = [int]$p[1]; $lblStatus.Text = $p[2] }
+            elseif ($s.StartsWith('R|')) { $p = $s.Split('|'); $estado.Res[[int]$p[1]] = [double]::Parse($p[2], [System.Globalization.CultureInfo]::InvariantCulture) }
+            elseif ($s.StartsWith('ERRO|')) { $estado.Erro = $s.Substring(5) }
+            elseif ($s -eq 'F') { $estado.Fim = $true }
+        }
+        & $desenhar
+        if ($estado.Erro -or $estado.Fim -or ($estado.Job.State -in @('Completed', 'Failed', 'Stopped') -and -not $estado.Job.HasMoreData)) {
+            & $finalizar $(if ($estado.Fim -and -not $estado.Erro) { 'fim' } else { 'parado' })
+        }
+    })
+
+    $bancada = {
+        param($caminho, $tamanho, $passadas, $segundos)
+        Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+public static class BancoVelocidade {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sec, uint d, uint f, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool ReadFile(SafeFileHandle h, IntPtr b, int n, IntPtr lidos, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(SafeFileHandle h, IntPtr b, int n, IntPtr escritos, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetOverlappedResult(SafeFileHandle h, IntPtr ov, out int n, bool esperar);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CancelIoEx(SafeFileHandle h, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateEvent(IntPtr a, bool manual, bool inicial, string nome);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool ResetEvent(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForMultipleObjects(uint n, IntPtr[] h, bool todos, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr VirtualAlloc(IntPtr e, UIntPtr t, uint tipo, uint prot);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool VirtualFree(IntPtr e, UIntPtr t, uint tipo);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFilePointerEx(SafeFileHandle h, long d, out long n, uint m);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetEndOfFile(SafeFileHandle h);
+
+    static SafeFileHandle arq;
+    static long tamanho;
+    public static int UltimoErro;
+
+    public static bool Abrir(string caminho, long tam) {
+        // Leitura+gravação, exclusivo, CREATE_ALWAYS. Sem cache do Windows (NO_BUFFERING + WRITE_THROUGH),
+        // com fila (OVERLAPPED) e apagado sozinho quando o arquivo fecha, até se o teste for interrompido (DELETE_ON_CLOSE).
+        arq = CreateFile(caminho, 0xC0000000, 0, IntPtr.Zero, 2, 0xE4000000, IntPtr.Zero);
+        if (arq.IsInvalid) { UltimoErro = Marshal.GetLastWin32Error(); return false; }
+        long novo;
+        if (!SetFilePointerEx(arq, tam, out novo, 0) || !SetEndOfFile(arq)) { UltimoErro = Marshal.GetLastWin32Error(); arq.Close(); return false; }
+        tamanho = tam;
+        return true;
+    }
+    public static void Fechar() { if (arq != null && !arq.IsClosed) arq.Close(); }
+
+    // Um teste: grava ou lê, sequencial ou aleatório, com 'fila' pedidos ao mesmo tempo, por 'segundos'
+    // (segundos = 0: uma passada inteira no arquivo, usada para preparar). Devolve MB/s (1 MB = 1.000.000 bytes).
+    public static double Rodar(bool escrita, bool aleatorio, int bloco, int fila, double segundos) {
+        IntPtr[] buf = new IntPtr[fila];
+        IntPtr[] ev = new IntPtr[fila];
+        int tamOv = Marshal.SizeOf(typeof(NativeOverlapped));
+        IntPtr ovs = Marshal.AllocHGlobal(tamOv * fila);
+        Random rnd = new Random();
+        long blocos = tamanho / bloco;
+        long prox = 0, emitidos = 0, total = 0;
+        int ativos = 0;
+        bool[] ativo = new bool[fila];
+        try {
+            for (int i = 0; i < fila; i++) {
+                buf[i] = VirtualAlloc(IntPtr.Zero, (UIntPtr)(uint)bloco, 0x3000, 0x04);
+                ev[i] = CreateEvent(IntPtr.Zero, true, false, null);
+                if (escrita) { byte[] dados = new byte[bloco]; rnd.NextBytes(dados); Marshal.Copy(dados, 0, buf[i], bloco); }
+            }
+            Stopwatch sw = Stopwatch.StartNew();
+            for (int i = 0; i < fila; i++) {
+                if (Emitir(escrita, aleatorio, bloco, i, buf, ev, ovs, tamOv, rnd, blocos, ref prox, ref emitidos, segundos)) { ativo[i] = true; ativos++; }
+            }
+            while (ativos > 0) {
+                uint r = WaitForMultipleObjects((uint)fila, ev, false, 15000);
+                if (r >= (uint)fila) throw new Exception("o disco parou de responder durante o teste");
+                int k = (int)r; int n;
+                if (!GetOverlappedResult(arq, IntPtr.Add(ovs, k * tamOv), out n, false)) {
+                    ativo[k] = false; ativos--;
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                }
+                total += n;
+                bool continuar = segundos <= 0 || sw.Elapsed.TotalSeconds < segundos;
+                if (!(continuar && Emitir(escrita, aleatorio, bloco, k, buf, ev, ovs, tamOv, rnd, blocos, ref prox, ref emitidos, segundos))) {
+                    ResetEvent(ev[k]); ativo[k] = false; ativos--;
+                }
+            }
+            return total / 1000000.0 / sw.Elapsed.TotalSeconds;
+        } finally {
+            // Se deu erro com pedidos ainda na fila, cancela e espera antes de liberar a memória
+            if (ativos > 0) {
+                CancelIoEx(arq, IntPtr.Zero);
+                for (int i = 0; i < fila; i++) { int n; if (ativo[i]) GetOverlappedResult(arq, IntPtr.Add(ovs, i * tamOv), out n, true); }
+            }
+            for (int i = 0; i < fila; i++) {
+                if (buf[i] != IntPtr.Zero) VirtualFree(buf[i], UIntPtr.Zero, 0x8000);
+                if (ev[i] != IntPtr.Zero) CloseHandle(ev[i]);
+            }
+            Marshal.FreeHGlobal(ovs);
+        }
+    }
+
+    static bool Emitir(bool escrita, bool aleatorio, int bloco, int i, IntPtr[] buf, IntPtr[] ev, IntPtr ovs, int tamOv,
+                       Random rnd, long blocos, ref long prox, ref long emitidos, double segundos) {
+        long idx;
+        if (aleatorio) { idx = (long)(rnd.NextDouble() * blocos); if (idx >= blocos) idx = blocos - 1; }
+        else {
+            if (segundos <= 0 && emitidos >= blocos) return false;   // passada única terminou
+            idx = prox % blocos; prox++;
+        }
+        long pos = idx * bloco;
+        NativeOverlapped o = new NativeOverlapped();
+        o.OffsetLow = (int)(pos & 0xFFFFFFFF); o.OffsetHigh = (int)(pos >> 32); o.EventHandle = ev[i];
+        IntPtr p = IntPtr.Add(ovs, i * tamOv);
+        Marshal.StructureToPtr(o, p, false);
+        bool ok = escrita ? WriteFile(arq, buf[i], bloco, IntPtr.Zero, p) : ReadFile(arq, buf[i], bloco, IntPtr.Zero, p);
+        if (!ok) { int e = Marshal.GetLastWin32Error(); if (e != 997) throw new System.ComponentModel.Win32Exception(e); }
+        emitidos++;
+        return true;
+    }
+}
+'@
+        if (-not [BancoVelocidade]::Abrir($caminho, $tamanho)) { "ERRO|não consegui criar o arquivo de teste (código $([BancoVelocidade]::UltimoErro))."; return }
+        try {
+            "P|-1|Preparando o arquivo de teste (gravando $([math]::Round($tamanho / 1MB)) MB)..."
+            [void][BancoVelocidade]::Rodar($true, $false, 1048576, 8, 0)
+            # Pausa como o "intervalo" do Crystal: logo depois de gravar, o SSD ainda está arrumando os dados e a leitura sai baixa
+            "P|-1|Aguardando o disco terminar a gravação..."
+            Start-Sleep -Seconds 3
+            $testes = @(
+                @{ N = 'SEQ1M Q8T1'; A = $false; B = 1048576; Q = 8 }, @{ N = 'SEQ1M Q1T1'; A = $false; B = 1048576; Q = 1 },
+                @{ N = 'RND4K Q32T1'; A = $true; B = 4096; Q = 32 }, @{ N = 'RND4K Q1T1'; A = $true; B = 4096; Q = 1 })
+            foreach ($escrita in $false, $true) {
+                for ($t = 0; $t -lt 4; $t++) {
+                    $idx = $t + $(if ($escrita) { 4 } else { 0 })
+                    $melhor = -1
+                    for ($p = 1; $p -le $passadas; $p++) {
+                        "P|$idx|$($testes[$t].N) $(if ($escrita) { 'gravação' } else { 'leitura' }) (passada $p de $passadas)..."
+                        $v = [BancoVelocidade]::Rodar($escrita, $testes[$t].A, $testes[$t].B, $testes[$t].Q, $segundos)
+                        if ($v -gt $melhor) { $melhor = $v; "R|$idx|" + $v.ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture) }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    Start-Sleep -Seconds 2   # intervalo entre um teste e outro
+                }
+            }
+            "F"
+        } catch { "ERRO|o teste falhou: $($_.Exception.Message)" }
+        finally { [BancoVelocidade]::Fechar() }
+    }
+
+    $btnIniciar.Add_Click({
+        $u = $unidades[$cmb.SelectedIndex]
+        $tam = [long]$tamanhos[$cmbTam.SelectedIndex]
+        if ($u.Livre -lt ($tam + 512MB)) {
+            [void][System.Windows.Forms.MessageBox]::Show("A unidade $($u.Letra): tem só $('{0:N1}' -f ($u.Livre / 1GB)) GB livres. Escolha um arquivo menor ou libere espaço.", "Velocidade do Disco", 'OK', 'Warning'); return
+        }
+        if (-not (Confirm-Acao "Vai gravar um arquivo temporário de $($cmbTam.Text) na unidade $($u.Letra): e apagar no fim.`nLeva cerca de 2 minutos. Feche os programas e não use o PC durante o teste.`n`nComeçar?" "Velocidade do Disco")) { return }
+        for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
+        $estado.Erro = ''; $estado.Fim = $false; $estado.Atual = -1; $estado.Unidade = $u; $estado.Tamanho = $tam
+        $estado.Caminho = "$($u.Letra):\IdeiaInfo_velocidade.tmp"
+        $lblVeredito.Text = ""; $lblStatus.Text = "Iniciando..."
+        & $desenhar
+        $btnIniciar.Enabled = $false; $cmb.Enabled = $false; $cmbTam.Enabled = $false; $btnParar.Enabled = $true
+        $estado.Job = Start-Job -ScriptBlock $bancada -ArgumentList $estado.Caminho, $tam, 3, 4.0
+        Add-Log "Teste de velocidade iniciado na unidade $($u.Letra): ($($cmbTam.Text))."
+        $timer.Start()
+    })
+    $btnParar.Add_Click({ if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue } })
+    $btnCopiar.Add_Click({
+        $t = "VELOCIDADE DO DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`n$($lblConexao.Text)`r`nArquivo de teste: $($cmbTam.Text)`r`n`r`n"
+        $t += "{0,-12} {1,14} {2,14}`r`n" -f 'Teste', 'Leitura MB/s', 'Gravação MB/s'
+        for ($i = 0; $i -lt 4; $i++) {
+            $l = if ($estado.Res[$i] -ge 0) { '{0:N2}' -f $estado.Res[$i] } else { '-' }
+            $e = if ($estado.Res[$i + 4] -ge 0) { '{0:N2}' -f $estado.Res[$i + 4] } else { '-' }
+            $t += "{0,-12} {1,14} {2,14}`r`n" -f $nomesTeste[$i], $l, $e
+        }
+        if ($lblVeredito.Text) { $t += "`r`n$($lblVeredito.Text)`r`n" }
+        [System.Windows.Forms.Clipboard]::SetText($t); Add-Log "Resultado do teste de velocidade copiado." -Type "Success"
+    })
+    $cmb.Add_SelectedIndexChanged({
+        for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
+        $lblVeredito.Text = ""; & $mostrarConexao; & $desenhar
+    })
+    $w.Add_FormClosing({
+        param($s, $e)
+        if ($estado.Job) {
+            if (-not (Confirm-Acao "O teste ainda está rodando. Parar e fechar?" "Velocidade do Disco")) { $e.Cancel = $true; return }
+            & $finalizar 'parado'
+        }
+    })
+
+    $sistema = 0; for ($k = 0; $k -lt $unidades.Count; $k++) { if ($unidades[$k].Letra -eq $letraSistema) { $sistema = $k; break } }
+    $cmb.SelectedIndex = $sistema
+    Add-Log "Teste de velocidade do disco aberto."
+    [void]$w.ShowDialog((Get-JanelaDona))
+    $timer.Dispose(); $fonteTit.Dispose(); $fonteRot.Dispose(); $fonteNum.Dispose(); $centro.Dispose(); $direita.Dispose()
+    $g.Dispose(); $bmp.Dispose(); $w.Dispose()
 }
 
 # #############################################################################
