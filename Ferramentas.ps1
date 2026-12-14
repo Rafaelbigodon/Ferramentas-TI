@@ -118,9 +118,9 @@ function Add-Log {
         # Definir cor
         $color = $script:logBox.ForeColor # Cor padrão (depende do tema)
         switch ($Type) {
-            "Success" { $color = [System.Drawing.Color]::LawnGreen }
-            "Warning" { $color = [System.Drawing.Color]::Yellow }
-            "Error"   { $color = [System.Drawing.Color]::Red }
+            "Success" { $color = $(if ('IdeiaInfo.Neon.Paleta' -as [type]) { [IdeiaInfo.Neon.Paleta]::Verde } else { [System.Drawing.Color]::LawnGreen }) }
+            "Warning" { $color = $(if ('IdeiaInfo.Neon.Paleta' -as [type]) { [IdeiaInfo.Neon.Paleta]::Ambar } else { [System.Drawing.Color]::Yellow }) }
+            "Error"   { $color = $(if ('IdeiaInfo.Neon.Paleta' -as [type]) { [IdeiaInfo.Neon.Paleta]::Vermelho } else { [System.Drawing.Color]::Red }) }
         }
 
         # Usar Invoke para segurança de thread
@@ -306,7 +306,7 @@ function Start-RenameComputer {
         Add-Log "Etapa 1: Renomear Computador. Nome atual: $currentComputerName"
         [System.Windows.Forms.Application]::DoEvents() # V110: Força atualização do log
         
-        $newComputerName = [Microsoft.VisualBasic.Interaction]::InputBox(
+        $newComputerName = [IdeiaInfo.Neon.Caixa]::Perguntar(
             "ETAPA 1/2: Por favor, insira o novo nome para este COMPUTADOR:",
             "Mudar Nome do Computador",
             $currentComputerName
@@ -319,7 +319,7 @@ function Start-RenameComputer {
             
             Rename-Computer -NewName $newComputerName -Force -ErrorAction Stop
             Add-Log "SUCESSO: Nome do COMPUTADOR alterado para '$newComputerName'. Reinicie para aplicar." -Type "Success"
-            [System.Windows.Forms.MessageBox]::Show(
+            [IdeiaInfo.Neon.Caixa]::Show(
                 ("O nome do COMPUTADOR foi alterado para '$newComputerName'.`n`nÉ necessário REINICIAR o computador para que esta alteração tenha efeito."),
                 "Nome do Computador Alterado",
                 [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -329,7 +329,7 @@ function Start-RenameComputer {
             Add-Log "Nome do computador não alterado (igual ao atual)." -Type "Info"
         } elseif ($newComputerName -and $newComputerName -match " ") {
             Add-Log "Nome do computador não pode conter espaços." -Type "Warning"
-             [System.Windows.Forms.MessageBox]::Show("O nome do computador não pode conter espaços.", "Erro: Nome Inválido", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+             [IdeiaInfo.Neon.Caixa]::Show("O nome do computador não pode conter espaços.", "Erro: Nome Inválido", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
         } elseif (-not $newComputerName) {
             Add-Log "Ação de renomear cancelada pelo utilizador." -Type "Warning"
             Return
@@ -337,7 +337,7 @@ function Start-RenameComputer {
 
     } catch {
         Add-Log "ERRO ao renomear o COMPUTADOR: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             ("Ocorreu um erro ao tentar renomear o COMPUTADOR:`n" + $_.Exception.Message),
             "Erro ao Renomear Computador",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -359,7 +359,7 @@ function Start-RenameComputer {
         Add-Log "Usuário atual: '$currentUserNameOnly'. Nome completo atual: '$currentFullName'"
 
         # Perguntar o novo Nome Completo
-        $newUserFullName = [Microsoft.VisualBasic.Interaction]::InputBox(
+        $newUserFullName = [IdeiaInfo.Neon.Caixa]::Perguntar(
             ("ETAPA 2/2: Insira o novo NOME COMPLETO para o usuário atual '$currentUserNameOnly':`n" +
              "(Este é o nome exibido na tela de login/configurações)"),
             "Mudar Nome Completo do Usuário",
@@ -375,7 +375,7 @@ function Start-RenameComputer {
             net user $currentUserNameOnly /fullname:"$newUserFullName"
             
             Add-Log "SUCESSO: Nome Completo do usuário '$currentUserNameOnly' alterado para '$newUserFullName'." -Type "Success"
-            [System.Windows.Forms.MessageBox]::Show(
+            [IdeiaInfo.Neon.Caixa]::Show(
                 "O Nome Completo do usuário foi alterado com sucesso para '$newUserFullName'.`n`nA alteração pode ser visível após reiniciar a sessão ou o computador.",
                 "Nome Completo Alterado",
                 [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -391,7 +391,7 @@ function Start-RenameComputer {
         Add-Log "ERRO ao alterar o Nome Completo do usuário: $($_.Exception.Message)" -Type "Error"
         # V108: Mensagem de erro atualizada
         if ($_.Exception.ToString() -like "*Get-CimInstance*") {
-             [System.Windows.Forms.MessageBox]::Show(
+             [IdeiaInfo.Neon.Caixa]::Show(
                 ("Não foi possível encontrar o usuário '$currentUserNameOnly' para alterar o Nome Completo.`n" +
                  "Esta função pode não funcionar corretamente para contas de domínio ou contas da Microsoft."),
                 "Erro ao Alterar Nome Completo",
@@ -399,7 +399,7 @@ function Start-RenameComputer {
                 [System.Windows.Forms.MessageBoxIcon]::Warning
              )
         } else {
-             [System.Windows.Forms.MessageBox]::Show(
+             [IdeiaInfo.Neon.Caixa]::Show(
                 ("Ocorreu um erro ao tentar alterar o Nome Completo do usuário:`n" + $_.Exception.Message),
                 "Erro ao Alterar Nome Completo",
                 [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -429,7 +429,7 @@ function Start-ShowDesktopIcons {
         [System.Windows.Forms.Application]::DoEvents() # V110
         
         Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; Start-Process explorer -ErrorAction SilentlyContinue
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "Os icones 'Computador', 'Ficheiros do Utilizador' e 'Rede' foram definidos para aparecer na Area de Trabalho.`n`nPode ser necessario atualizar a Area de Trabalho (F5) ou reiniciar o Explorer.",
             "Icones do Desktop",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -437,7 +437,7 @@ function Start-ShowDesktopIcons {
         )
     } catch {
         Add-Log "ERRO ao definir icones do Desktop: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro nos Icones do Desktop", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro nos Icones do Desktop", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -464,7 +464,7 @@ function Start-SetPowerNever {
         powercfg /change standby-timeout-dc 0
         Add-Log "SUCESSO: Configuracoes de energia aplicadas." -Type "Success"
 
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "O plano de energia foi definido para 'Alto Desempenho'.`n`nAs configuracoes de energia (Monitor e Suspensao) foram definidas para 'Nunca' tanto na TOMADA como na BATERIA.",
             "Configuracoes de Energia",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -473,9 +473,9 @@ function Start-SetPowerNever {
     } catch {
         Add-Log "ERRO ao definir configuracoes de energia: $($_.Exception.Message)" -Type "Error"
         if ($_.Exception.Message -like '*powercfg /setactive*') {
-             [System.Windows.Forms.MessageBox]::Show("Nao foi possivel definir o plano para Alto Desempenho. O plano pode nao existir nesta versao do Windows.", "Erro de Plano de Energia", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+             [IdeiaInfo.Neon.Caixa]::Show("Nao foi possivel definir o plano para Alto Desempenho. O plano pode nao existir nesta versao do Windows.", "Erro de Plano de Energia", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
         } else {
-             [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro nas Configuracoes de Energia", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+             [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro nas Configuracoes de Energia", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
         }
     }
 }
@@ -491,7 +491,7 @@ function Start-DisableFastStartup {
         if(Test-Path $RegPath) {
              Set-ItemProperty -Path $RegPath -Name "HiberbootEnabled" -Value 0 -Type DWord -ErrorAction Stop
              Add-Log "SUCESSO: Inicializacao Rapida desativada." -Type "Success"
-             [System.Windows.Forms.MessageBox]::Show(
+             [IdeiaInfo.Neon.Caixa]::Show(
                  "A Inicializacao Rapida foi desativada com sucesso.`n`nE necessario REINICIAR o computador para que a alteracao tenha efeito.",
                  "Inicializacao Rapida",
                  [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -499,7 +499,7 @@ function Start-DisableFastStartup {
              )
         } else {
             Add-Log "AVISO: Caminho do Registo para Inicializacao Rapida nao encontrado: $RegPath" -Type "Warning"
-             [System.Windows.Forms.MessageBox]::Show(
+             [IdeiaInfo.Neon.Caixa]::Show(
                  "Nao foi possivel encontrar a chave do registo para desativar a Inicializacao Rapida.",
                  "Erro",
                  [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -508,7 +508,7 @@ function Start-DisableFastStartup {
         }
     } catch {
         Add-Log "ERRO ao desativar a Inicializacao Rapida: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro na Inicializacao Rapida", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro na Inicializacao Rapida", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -533,7 +533,7 @@ function Start-DriverDiagnostics {
             Add-Log "AVISO: Nao foi possivel abrir a app 'Camera'. Pode nao estar instalada." -Type "Warning"
         }
 
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             ("As ferramentas de diagnostico foram abertas:`n`n" +
              "1. GESTOR DE DISPOSITIVOS: Procure por icones '!' amarelos (problemas de driver).`n" +
              "2. DXDIAG: Verifique as abas 'Ecra' e 'Som' para problemas reportados.`n" +
@@ -545,7 +545,7 @@ function Start-DriverDiagnostics {
 
     } catch {
         Add-Log "ERRO ao abrir ferramentas de diagnostico: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro no Diagnostico", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro no Diagnostico", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -589,7 +589,7 @@ function Start-PrinterScript {
                 }
                 
                 Add-Log "SUCESSO: Utilizador '$Username' criado com a senha '$PasswordString'." -Type "Success"
-                [System.Windows.Forms.MessageBox]::Show(
+                [IdeiaInfo.Neon.Caixa]::Show(
                     "O usuário 'Impressora' foi criado com sucesso.`n`nSenha: $PasswordString`n`nAnote esta senha, ela pode ser necessária para o compartilhamento.",
                     "Usuário Criado",
                     [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -599,7 +599,7 @@ function Start-PrinterScript {
             } catch {
                 # Se 'net user' falhar (ex: política de senha)
                 Add-Log "ERRO CRÍTICO ao criar usuário: $($_.Exception.Message)" -Type "Error"
-                [System.Windows.Forms.MessageBox]::Show(
+                [IdeiaInfo.Neon.Caixa]::Show(
                     ("Não foi possível criar o usuário 'Impressora'.`n`nERRO: " + $_.Exception.Message + "`n`nVerifique se a política de complexidade de senha do Windows está bloqueando a criação. O script tentou usar a senha '$PasswordString'."),
                     "Erro na Criação do Usuário",
                     [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -653,7 +653,7 @@ function Start-PrinterScript {
         Add-Log "SUCESSO: Impressora '$PrinterName' compartilhada." -Type "Success"
 
         # --- Etapa Final: Instrucoes Manuais ---
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "SUCESSO! A impressora foi compartilhada.`n`nA proxima etapa (permissoes de seguranca) deve ser feita manualmente (devido a limitacoes do seu Windows):`n`n1. Clique com o botao direito em '$PrinterName'.`n2. Selecione 'Propriedades da impressora'.`n3. Clique na aba 'Seguranca' e defina as permissoes.`n`nA janela de Impressoras sera aberta.",
             "Processo Concluido",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -664,7 +664,7 @@ function Start-PrinterScript {
 
     } catch {
         Add-Log "ERRO: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro no Script da Impressora", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro no Script da Impressora", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -678,7 +678,7 @@ function Start-RestartSpooler {
         
         Restart-Service Spooler -Force -ErrorAction Stop
         Add-Log "SUCESSO: Spooler de Impressao reiniciado." -Type "Success"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "O servico Spooler de Impressao foi reiniciado com sucesso.",
             "Spooler Reiniciado",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -686,7 +686,7 @@ function Start-RestartSpooler {
         )
     } catch {
         Add-Log "ERRO ao reiniciar o Spooler: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro ao Reiniciar Spooler", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro ao Reiniciar Spooler", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -695,7 +695,7 @@ function Start-RestartSpooler {
 # #############################################################################
 function Start-OpenNinite {
     $url = "https://ninite.com"
-    [System.Windows.Forms.MessageBox]::Show(
+    [IdeiaInfo.Neon.Caixa]::Show(
         ("O site Ninite.com sera aberto no seu navegador padrao.`nUse-o para selecionar e instalar aplicativos essenciais rapidamente."),
         "Abrir Ninite.com",
         [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -707,7 +707,7 @@ function Start-OpenNinite {
         Add-Log "SUCESSO: Link Ninite aberto." -Type "Success"
     } catch {
         Add-Log "ERRO ao abrir Ninite.com: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show(("Ocorreu um erro ao tentar abrir o Ninite:`n" + $_.Exception.Message), "Erro ao Abrir Link", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show(("Ocorreu um erro ao tentar abrir o Ninite:`n" + $_.Exception.Message), "Erro ao Abrir Link", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -718,7 +718,7 @@ function Start-OpenOfficeDownloadLink {
     # --- URL para Instalador ONLINE ---
     $url = "https://c2rsetup.officeapps.live.com/c2r/download.aspx?ProductreleaseID=O365ProPlusRetail&platform=x64&language=pt-br&version=O16GA"
     # Mensagem inicial
-    [System.Windows.Forms.MessageBox]::Show(
+    [IdeiaInfo.Neon.Caixa]::Show(
         ("O seu navegador padrao sera aberto no link de download do instalador ONLINE do Office 365 (PT-BR x64).`n`nURL: " + $url + "`n`nClique OK para continuar."),
         "Abrir Link de Download",
         [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -730,7 +730,7 @@ function Start-OpenOfficeDownloadLink {
         Add-Log "SUCESSO: Link aberto no navegador." -Type "Success"
     } catch {
         Add-Log "ERRO ao abrir o URL no navegador: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show(("Ocorreu um erro ao tentar abrir o link no seu navegador:`n" + $_.Exception.Message), "Erro ao Abrir Link", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show(("Ocorreu um erro ao tentar abrir o link no seu navegador:`n" + $_.Exception.Message), "Erro ao Abrir Link", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -759,8 +759,8 @@ function Start-CreateOfficeShortcuts {
     }
     # --- Mensagem Final ---
     $FinalMessage = ""; if ($SuccessMessages.Count -gt 0) { $FinalMessage += "Atalhos criados com sucesso para: " + ($SuccessMessages -join ', ') + ".`n`n" }; if ($ErrorMessages.Count -gt 0) { $FinalMessage += "Falha ao criar/encontrar atalhos para: " + ($ErrorMessages -join ', ') + "." }
-    if ($FinalMessage) { if ($ErrorMessages.Count -gt 0) { [System.Windows.Forms.MessageBox]::Show($FinalMessage, "Resultado Atalhos Office", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) } else { [System.Windows.Forms.MessageBox]::Show($FinalMessage, "Resultado Atalhos Office", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) } }
-    else { [System.Windows.Forms.MessageBox]::Show("Nenhuma acao realizada para os atalhos do Office (Office nao encontrado?).", "Atalhos Office", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) }
+    if ($FinalMessage) { if ($ErrorMessages.Count -gt 0) { [IdeiaInfo.Neon.Caixa]::Show($FinalMessage, "Resultado Atalhos Office", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) } else { [IdeiaInfo.Neon.Caixa]::Show($FinalMessage, "Resultado Atalhos Office", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) } }
+    else { [IdeiaInfo.Neon.Caixa]::Show("Nenhuma acao realizada para os atalhos do Office (Office nao encontrado?).", "Atalhos Office", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) }
 }
 
 # #############################################################################
@@ -769,10 +769,10 @@ function Start-CreateOfficeShortcuts {
 function Start-SmbScript {
     # --- AVISO DE SEGURANCA ---
     $aviso = "AVISO DE SEGURANCA GRAVE:`n`nVoce esta prestes a desativar protecoes fundamentais do Windows (assinatura SMB e bloqueio de logon de convidado).`n`nIsto torna o PC vulneravel a ataques de rede e ransomware.`n`nUse apenas se confiar 100% na sua rede privada.`n`nDeseja continuar?"
-    $resultado = [System.Windows.Forms.MessageBox]::Show($aviso, "Confirmacao de Seguranca", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    $resultado = [IdeiaInfo.Neon.Caixa]::Show($aviso, "Confirmacao de Seguranca", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
     if ($resultado -eq 'No') {
         Add-Log "Acao Corrigir Rede (SMB) cancelada pelo utilizador." -Type "Warning"
-        [System.Windows.Forms.MessageBox]::Show("Acao cancelada pelo utilizador.", "Cancelado", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+        [IdeiaInfo.Neon.Caixa]::Show("Acao cancelada pelo utilizador.", "Cancelado", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         return
     }
     # --- Execucao do Script ---
@@ -786,14 +786,14 @@ function Start-SmbScript {
         Set-SmbClientConfiguration -EnableInsecureGuestLogons $true -Confirm:$false -ErrorAction Stop
         Add-Log "SUCESSO: Configuracoes inseguras aplicadas." -Type "Error" # Visto como um log de segurança
         $msgFinal = "CONCLUIDO. A SEGURANCA DA SUA REDE FOI REDUZIDA.`n`nE necessario REINICIAR o computador agora para que as alteracoes tenham efeito.`n`nDeseja reiniciar agora?"
-        $resultadoFinal = [System.Windows.Forms.MessageBox]::Show($msgFinal, "Reiniciar Agora?", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+        $resultadoFinal = [IdeiaInfo.Neon.Caixa]::Show($msgFinal, "Reiniciar Agora?", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
         if ($resultadoFinal -eq 'Yes') {
             Add-Log "Reiniciando o computador..." -Type "Warning"
             Restart-Computer -Force
         }
     } catch {
         Add-Log "ERRO: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro no Script SMB", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro no Script SMB", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -820,10 +820,10 @@ function Start-NewButtonAction {
 function Start-DisableBitLocker {
     # --- AVISO DE PERIGO ---
     $aviso = "AVISO DE PERIGO (APENAS LABORATORIO):`n`nVoce esta prestes a DESATIVAR permanentemente o BitLocker na unidade C:.`n`nIsto iniciara a DESCRIPTOGRAFIA total do disco.`n`nEste processo e IRREVERSIVEL e pode demorar MUITO TEMPO.`n`nDeseja continuar?"
-    $resultado = [System.Windows.Forms.MessageBox]::Show($aviso, "Confirmacao de Descriptografia", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Error)
+    $resultado = [IdeiaInfo.Neon.Caixa]::Show($aviso, "Confirmacao de Descriptografia", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Error)
     if ($resultado -eq 'No') {
         Add-Log "Acao Desativar BitLocker cancelada pelo utilizador." -Type "Warning"
-        [System.Windows.Forms.MessageBox]::Show("Acao cancelada pelo utilizador.", "Cancelado", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+        [IdeiaInfo.Neon.Caixa]::Show("Acao cancelada pelo utilizador.", "Cancelado", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         return
     }
 
@@ -840,7 +840,7 @@ function Start-DisableBitLocker {
 
         if ($status.ProtectionStatus -eq 'Off') {
             Add-Log "AVISO: BitLocker ja esta desativado em C:." -Type "Warning"
-            [System.Windows.Forms.MessageBox]::Show(
+            [IdeiaInfo.Neon.Caixa]::Show(
                 "O BitLocker ja esta desativado na unidade C:.",
                 "BitLocker Desativado",
                 [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -855,7 +855,7 @@ function Start-DisableBitLocker {
         Disable-BitLocker -MountPoint "C:" -ErrorAction Stop
 
         Add-Log "SUCESSO: Descriptografia iniciada." -Type "Success"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "SUCESSO! A descriptografia do BitLocker foi iniciada na unidade C:.`n`nO processo continuara em segundo plano e pode demorar muito tempo (horas).`n`nO BitLocker sera permanentemente desativado quando a descriptografia estiver concluida.",
             "Descriptografia Iniciada",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -864,7 +864,7 @@ function Start-DisableBitLocker {
 
     } catch {
         Add-Log "ERRO ao desativar o BitLocker: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "Erro ao Desativar BitLocker", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        [IdeiaInfo.Neon.Caixa]::Show($_.Exception.Message, "Erro ao Desativar BitLocker", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
     }
 }
 
@@ -873,7 +873,7 @@ function Start-DisableBitLocker {
 # #############################################################################
 function Start-InstallWin11 {
     # 1. Mensagem de Confirmação (como o 'pause' do .bat)
-    $confirmResult = [System.Windows.Forms.MessageBox]::Show(
+    $confirmResult = [IdeiaInfo.Neon.Caixa]::Show(
         ("ATENÇÃO: Esta ação tentará iniciar a instalação do Windows 11 (ignorando os requisitos).`n`n" +
          "Certifique-se de que a imagem ISO do Windows 11 já está montada (aparecendo como uma unidade de CD/DVD, ex: D: ou E:).`n`n" +
          "Deseja continuar?"),
@@ -909,7 +909,7 @@ function Start-InstallWin11 {
     # 3. Lidar com Erro (Se não encontrar)
     if ($null -eq $isoDrive) {
         Add-Log "ERRO: Unidade da ISO não encontrada!" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "Nenhuma unidade de ISO montada com 'setup.exe' foi encontrada.`n`nPor favor, monte a imagem ISO do Windows 11 e tente novamente.",
             "Erro: ISO Não Encontrada",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -924,7 +924,7 @@ function Start-InstallWin11 {
 
     if (-not (Test-Path $setupPrepExe)) {
         Add-Log "ERRO: 'Setupprep.exe' não encontrado em $sourcesDir" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "Erro: 'Setupprep.exe' não foi encontrado em '$sourcesDir'.`n`nA ISO pode estar corrompida ou não é uma ISO de instalação do Windows.",
             "Erro: Arquivo Faltando",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -940,7 +940,7 @@ function Start-InstallWin11 {
         
         Start-Process -FilePath $setupPrepExe -ArgumentList "/product server" -WorkingDirectory $sourcesDir -ErrorAction Stop
         
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "O instalador do Windows 11 (Bypass) foi iniciado!`n`nSiga as instruções na nova janela para concluir a instalação.",
             "Instalação Iniciada",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -949,7 +949,7 @@ function Start-InstallWin11 {
 
     } catch {
         Add-Log "ERRO ao executar o Setupprep.exe: $($_.Exception.Message)" -Type "Error"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             ("Ocorreu um erro ao tentar iniciar o instalador:`n" + $_.Exception.Message),
             "Erro na Execução",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -1016,7 +1016,7 @@ function Start-TarefaFundo {
 
 function Confirm-Acao {
     param([string]$Texto, [string]$Titulo = "Confirmar")
-    $r = [System.Windows.Forms.MessageBox]::Show($Texto, $Titulo, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+    $r = [IdeiaInfo.Neon.Caixa]::Show($Texto, $Titulo, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
     return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
 }
 
@@ -1614,7 +1614,7 @@ namespace IdeiaInfo.Neon {
         }
     }
 
-    public enum EstiloBotao { Contorno, Principal, Fantasma }
+    public enum EstiloBotao { Contorno, Principal, Fantasma, Bloco }
 
     // Botão neon. No estilo Contorno a cor do destaque é a ForeColor (ciano normal, âmbar nos de risco).
     public class Botao : Button {
@@ -1651,6 +1651,14 @@ namespace IdeiaInfo.Neon {
                     using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, 0, Width, Height), c1, c2, 20f)) g.FillPath(b, path);
                     if (quente) using (Pen p = new Pen(Paleta.Alfa(Color.White, 90), 1f)) g.DrawPath(p, path);
                     corTexto = ativo ? Color.White : Paleta.Misturar(fundo, Color.White, 0.5);
+                } else if (estilo == EstiloBotao.Bloco) {
+                    // Botão da tela principal: bloco discreto; acende em ciano (ou na cor dele) ao passar o mouse
+                    Color acc = ForeColor;
+                    Color brilho = (acc.ToArgb() == Paleta.Texto.ToArgb()) ? Paleta.Ciano : acc;
+                    if (!ativo) acc = Paleta.Misturar(fundo, acc, 0.4);
+                    using (SolidBrush b = new SolidBrush(quente ? Paleta.Misturar(Paleta.Painel2, brilho, 0.14) : Paleta.Painel2)) g.FillPath(b, path);
+                    using (Pen p = new Pen(quente ? Paleta.Alfa(brilho, 220) : Paleta.Linha, 1f)) g.DrawPath(p, path);
+                    corTexto = quente ? Paleta.Misturar(brilho, Color.White, 0.35) : acc;
                 } else if (estilo == EstiloBotao.Fantasma) {
                     if (quente) using (SolidBrush b = new SolidBrush(Paleta.Alfa(Paleta.Texto, 18))) g.FillPath(b, path);
                     corTexto = quente ? Paleta.Texto : Paleta.Apagado;
@@ -1673,6 +1681,7 @@ namespace IdeiaInfo.Neon {
     public class Cartao : Panel {
         string titulo = "";
         public string Titulo { get { return titulo; } set { titulo = value ?? ""; Invalidate(); } }
+        public Color CorTitulo = Color.Empty;
         public Cartao() {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Paleta.Painel;
@@ -1688,7 +1697,143 @@ namespace IdeiaInfo.Neon {
             Paleta.Filete(g, 18, Width - 18, 0, 180);
             if (titulo.Length > 0)
                 using (Font f = new Font(Paleta.FonteMono, 8f, FontStyle.Bold))
-                    TextRenderer.DrawText(g, titulo.ToUpper(), f, new Point(14, 10), Paleta.Apagado, TextFormatFlags.NoPadding);
+                    TextRenderer.DrawText(g, titulo.ToUpper(), f, new Point(14, 10), CorTitulo.IsEmpty ? Paleta.Apagado : CorTitulo, TextFormatFlags.NoPadding);
+        }
+    }
+
+    // Ícone redondo das caixas de mensagem (!, ?, i, ×)
+    public class IconeCaixa : Control {
+        public Color Cor = Color.Gray; public string Simbolo = "i";
+        public IconeCaixa() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true); BackColor = Color.Transparent; }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+            float w = Width - 1, h = Height - 1;
+            using (SolidBrush b = new SolidBrush(Paleta.Alfa(Cor, 34))) g.FillEllipse(b, 0, 0, w, h);
+            using (Pen p = new Pen(Paleta.Alfa(Cor, 200), 1.5f)) g.DrawEllipse(p, 1, 1, w - 2, h - 2);
+            using (Font f = new Font("Segoe UI", Height * 0.42f, FontStyle.Bold, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, Simbolo, f, new Rectangle(0, 0, Width, Height), Cor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
+    // Caixa de mensagem neon: substitui a MessageBox e a InputBox do Windows (que ficam sempre brancas)
+    public static class Caixa {
+        public static DialogResult Show(string texto) { return Show(texto, "", MessageBoxButtons.OK, MessageBoxIcon.None); }
+        public static DialogResult Show(string texto, string titulo) { return Show(texto, titulo, MessageBoxButtons.OK, MessageBoxIcon.None); }
+        public static DialogResult Show(string texto, string titulo, MessageBoxButtons botoes) { return Show(texto, titulo, botoes, MessageBoxIcon.None); }
+        public static DialogResult Show(string texto, string titulo, MessageBoxButtons botoes, MessageBoxIcon icone) {
+            Color cor; string simb;
+            switch (icone) {
+                case MessageBoxIcon.Error: cor = Paleta.Vermelho; simb = "×"; break;
+                case MessageBoxIcon.Warning: cor = Paleta.Ambar; simb = "!"; break;
+                case MessageBoxIcon.Question: cor = Paleta.Ciano; simb = "?"; break;
+                case MessageBoxIcon.Information: cor = Paleta.Ciano; simb = "i"; break;
+                default: cor = Color.Empty; simb = ""; break;
+            }
+            using (Janela j = Montar(titulo)) {
+                int x = 22;
+                if (!cor.IsEmpty) { IconeCaixa ic = new IconeCaixa(); ic.Cor = cor; ic.Simbolo = simb; ic.Bounds = new Rectangle(20, 20, 38, 38); j.Controls.Add(ic); x = 74; }
+                Label l = Texto(texto ?? "", x, 470 - x - 22);
+                j.Controls.Add(l);
+                int alto = Math.Max(cor.IsEmpty ? 0 : 38, l.PreferredHeight + (cor.IsEmpty ? 0 : 8));
+                int yb = 20 + alto + 22;
+                string[] nomes; DialogResult[] res;
+                switch (botoes) {
+                    case MessageBoxButtons.YesNo: nomes = new[] { "Sim", "Não" }; res = new[] { DialogResult.Yes, DialogResult.No }; break;
+                    case MessageBoxButtons.YesNoCancel: nomes = new[] { "Sim", "Não", "Cancelar" }; res = new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel }; break;
+                    case MessageBoxButtons.OKCancel: nomes = new[] { "OK", "Cancelar" }; res = new[] { DialogResult.OK, DialogResult.Cancel }; break;
+                    case MessageBoxButtons.RetryCancel: nomes = new[] { "Tentar de novo", "Cancelar" }; res = new[] { DialogResult.Retry, DialogResult.Cancel }; break;
+                    case MessageBoxButtons.AbortRetryIgnore: nomes = new[] { "Anular", "Tentar de novo", "Ignorar" }; res = new[] { DialogResult.Abort, DialogResult.Retry, DialogResult.Ignore }; break;
+                    default: nomes = new[] { "OK" }; res = new[] { DialogResult.OK }; break;
+                }
+                Botoes(j, nomes, res, yb);
+                j.ClientSize = new Size(470, yb + 34 + 18);
+                DialogResult r = Abrir(j);
+                if (r == DialogResult.Cancel && Array.IndexOf(res, DialogResult.Cancel) < 0)
+                    r = Array.IndexOf(res, DialogResult.No) >= 0 ? DialogResult.No : res[res.Length - 1];
+                return r;
+            }
+        }
+        // Igual à InputBox: devolve "" se cancelar
+        public static string Perguntar(string texto, string titulo, string padrao) {
+            using (Janela j = Montar(titulo)) {
+                Label l = Texto(texto ?? "", 22, 426);
+                j.Controls.Add(l);
+                int y = 20 + l.PreferredHeight + 12;
+                TextBox t = new TextBox(); t.Text = padrao ?? ""; t.Font = new Font("Segoe UI", 10.5f); t.Bounds = new Rectangle(22, y, 426, 28);
+                j.Controls.Add(t);
+                int yb = y + 30 + 20;
+                Botoes(j, new[] { "OK", "Cancelar" }, new[] { DialogResult.OK, DialogResult.Cancel }, yb);
+                j.ClientSize = new Size(470, yb + 34 + 18);
+                j.Shown += delegate { t.Focus(); t.SelectAll(); };
+                return Abrir(j) == DialogResult.OK ? t.Text : "";
+            }
+        }
+        public static string Perguntar(string texto, string titulo) { return Perguntar(texto, titulo, ""); }
+        static Janela Montar(string titulo) {
+            Janela j = new Janela();
+            j.Text = string.IsNullOrEmpty(titulo) ? "Aviso" : titulo;
+            j.BackColor = Paleta.Fundo; j.ForeColor = Paleta.Texto;
+            j.Font = new Font("Segoe UI", 9.5f);
+            j.StartPosition = FormStartPosition.CenterScreen;
+            j.KeyPreview = true;
+            return j;
+        }
+        static Label Texto(string texto, int x, int largura) {
+            Label l = new Label(); l.Text = texto; l.AutoSize = true; l.MaximumSize = new Size(largura, 0);
+            l.BackColor = Color.Transparent; l.ForeColor = Paleta.Texto; l.Font = new Font("Segoe UI", 10f);
+            l.Location = new Point(x, 22);
+            return l;
+        }
+        static void Botoes(Janela j, string[] nomes, DialogResult[] res, int y) {
+            int larg = 112, gap = 8, xx = 470 - 22 - nomes.Length * larg - (nomes.Length - 1) * gap;
+            for (int i = 0; i < nomes.Length; i++) {
+                Botao b = new Botao(); b.Text = nomes[i]; b.DialogResult = res[i];
+                b.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+                b.Estilo = i == 0 ? EstiloBotao.Principal : EstiloBotao.Contorno;
+                b.Bounds = new Rectangle(xx + i * (larg + gap), y, larg, 34);
+                j.Controls.Add(b);
+                if (i == 0) j.AcceptButton = b;
+                if (res[i] == DialogResult.Cancel || res[i] == DialogResult.No || nomes.Length == 1) j.CancelButton = b;
+            }
+        }
+        static DialogResult Abrir(Janela j) {
+            Form dono = Form.ActiveForm;
+            if (dono == null || !dono.Visible) { j.TopMost = true; return j.ShowDialog(); }
+            j.StartPosition = FormStartPosition.CenterParent;
+            return j.ShowDialog(dono);
+        }
+    }
+
+    // Cabeçalho da tela principal: fundo em degradê com brilho ciano/magenta e filete embaixo
+    public class Cabecalho : Panel {
+        public Cabecalho() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Paleta.Painel;
+        }
+        void Brilho(Graphics g, float cx, float cy, float rx, float ry, Color cor, int alfa) {
+            using (GraphicsPath p = new GraphicsPath()) {
+                p.AddEllipse(cx - rx, cy - ry, rx * 2, ry * 2);
+                using (PathGradientBrush b = new PathGradientBrush(p)) {
+                    b.CenterColor = Paleta.Alfa(cor, alfa);
+                    b.SurroundColors = new Color[] { Paleta.Alfa(cor, 0) };
+                    g.FillPath(b, p);
+                }
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (LinearGradientBrush b = new LinearGradientBrush(ClientRectangle, Paleta.Painel, Paleta.Fundo, 0f)) g.FillRectangle(b, ClientRectangle);
+            Brilho(g, 60, 10, 260, 90, Paleta.Ciano, 34);
+            Brilho(g, Width - 120, Height, 300, 80, Paleta.Magenta, 26);
+            Brilho(g, Width * 0.55f, 0, 220, 50, Paleta.Violeta, 18);
+            // losango do logotipo
+            float x = 24, y = 25, r = 7;
+            PointF[] los = { new PointF(x, y - r), new PointF(x + r, y), new PointF(x, y + r), new PointF(x - r, y) };
+            using (SolidBrush b = new SolidBrush(Paleta.Alfa(Paleta.Ciano, 60))) g.FillEllipse(b, x - r - 4, y - r - 4, (r + 4) * 2, (r + 4) * 2);
+            using (SolidBrush b = new SolidBrush(Paleta.Ciano)) g.FillPolygon(b, los);
+            using (Pen p = new Pen(Paleta.Linha)) g.DrawLine(p, 0, Height - 1, Width, Height - 1);
+            Paleta.Filete(g, 0, Width, Height - 1, 255);
         }
     }
 
@@ -1822,12 +1967,12 @@ function New-BotaoJanela {
 
 function Set-TituloEscuro {
     # Deixa escura a barra de título padrão do Windows (janelas que não usam a Janela neon)
-    param([IntPtr]$Handle)
+    param([IntPtr]$Handle, [bool]$Escuro = $true)
     try {
         if (-not ('IdeiaInfo.Dwm' -as [type])) {
             Add-Type -Namespace IdeiaInfo -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);'
         }
-        $um = 1
+        $um = [int]$Escuro
         if ([IdeiaInfo.Dwm]::DwmSetWindowAttribute($Handle, 20, [ref]$um, 4) -ne 0) { [void][IdeiaInfo.Dwm]::DwmSetWindowAttribute($Handle, 19, [ref]$um, 4) }
     } catch {}
 }
@@ -2288,7 +2433,7 @@ function Show-ChaveWindows {
     $desc = "$($sls.OA3xOriginalProductKeyDescription)".Trim()
     if (-not $chave) {
         Add-Log "Este PC não tem chave do Windows gravada na BIOS (comum em PC montado ou licença digital)." -Type "Warning"
-        [System.Windows.Forms.MessageBox]::Show("Este PC não tem chave do Windows gravada na BIOS.`n`nIsso é normal em PC montado ou quando a licença é digital (vinculada à conta Microsoft ou ao hardware).", "Chave do Windows", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+        [IdeiaInfo.Neon.Caixa]::Show("Este PC não tem chave do Windows gravada na BIOS.`n`nIsso é normal em PC montado ou quando a licença é digital (vinculada à conta Microsoft ou ao hardware).", "Chave do Windows", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
         return
     }
     $nomesEdicao = @{ 'CoreSingleLanguage' = 'Home Single Language'; 'CoreCountrySpecific' = 'Home (China)'; 'Core' = 'Home'; 'Professional' = 'Pro'; 'ProfessionalWorkstation' = 'Pro for Workstations'; 'Education' = 'Education'; 'Enterprise' = 'Enterprise' }
@@ -2861,7 +3006,7 @@ public static class LinkSata {
         $w77 = [int]$w[77]; $atual = if ($w77 -ne 0 -and $w77 -ne 0xFFFF) { ($w77 -shr 1) -band 7 } else { 0 }
         $nome = @{ 1 = '1,5 Gb/s (SATA I)'; 2 = '3 Gb/s (SATA II)'; 3 = '6 Gb/s (SATA III)' }
         $texto = if ($atual -ge 1 -and $atual -le 3) {
-            "conectado em $($nome[$atual])" + $(if ($atual -lt $max) { ", mas o disco suporta $($nome[$max]): porta, cabo ou placa limitando" } else { '' })
+            "conectado em $($nome[$atual])" + $(if ($atual -lt $max) { ", mas o disco suporta $($nome[$max]): a placa, a porta ou o cabo SATA estão limitando a velocidade" } else { '' })
         } else { "o disco suporta $($nome[$max]) (velocidade atual não informada)" }
         return @{ Atual = $atual; Max = $max; Texto = $texto }
     } catch { return $null }
@@ -3430,7 +3575,7 @@ function Show-VelocidadeDisco {
     $fonteChip = New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold)
     $chipConexao = New-Object IdeiaInfo.Neon.Etiqueta
     $chipConexao.Location = New-Object System.Drawing.Point(16, 64); $chipConexao.Height = 26; $chipConexao.Font = $fonteChip
-    $lblConexao = New-RotuloNeon -Texto "" -X 140 -Y 66 -Largura 480 -Altura 22 -Apagado
+    $lblConexao = New-RotuloNeon -Texto "" -X 140 -Y 59 -Largura 480 -Altura 38 -Apagado
     $lblConexao.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
 
     # --- Um cartão por teste: leitura (ciano) e gravação (magenta) ---
@@ -3518,7 +3663,7 @@ function Show-VelocidadeDisco {
             if ($cx -and $cx.Atual -ge 1 -and $cx.Atual -le 3) {
                 $chipConexao.Text = $nomesSata[$cx.Atual]
                 if ($u.Tipo -ne 'HDD') { $marca = $tetoSata[$cx.Atual] }
-                if ($cx.Atual -lt $cx.Max) { $chipConexao.Cor = $c.Ambar; $lblConexao.Text = "o disco suporta $($nomesSata[$cx.Max]): a placa ou a porta estão limitando" }
+                if ($cx.Atual -lt $cx.Max) { $chipConexao.Cor = $c.Ambar; $lblConexao.Text = "o disco suporta $($nomesSata[$cx.Max]): a placa, a porta ou o cabo SATA estão limitando a velocidade" }
                 else { $chipConexao.Cor = $c.Verde; $lblConexao.Text = 'conexão na velocidade máxima do disco' }
             } else { $chipConexao.Text = $(if ($u.Bus) { $u.Bus } else { '?' }); $chipConexao.Cor = $c.Apagado; $lblConexao.Text = 'velocidade da conexão não informada pelo disco' }
         }
@@ -3535,7 +3680,7 @@ function Show-VelocidadeDisco {
             $nivel = 'ATENÇÃO'; $teto = $tetoSata[$cx.Atual]
             $frases += "Ligado em $($nomesSata[$cx.Atual]) (até uns $teto MB/s), mas o disco suporta $($nomesSata[$cx.Max])."
             if ($u.Tipo -eq 'SSD' -and $seq -ge 0.8 * $teto) { $frases += "O SSD está no teto da conexão: a lentidão no sequencial é da conexão, não do SSD." }
-            $frases += "Se a placa tiver portas SATA III (de outra cor ou marcadas 6 Gb/s), troque de porta; se só tiver SATA II (ex.: chipsets H61 e G41), esse é o máximo dela."
+            $frases += "Teste outro cabo SATA e, se a placa tiver portas SATA III (de outra cor ou marcadas 6 Gb/s), troque de porta; se só tiver SATA II (ex.: chipsets H61 e G41), esse é o máximo dela."
         }
         if ($u.Tipo -eq 'SSD' -and $u.Bus -eq 'NVMe') {
             if ($seq -lt 1000) { $frases += "Leitura sequencial baixa para NVMe (o comum é acima de 1.500 MB/s)."; $nivel = 'ATENÇÃO' }
@@ -3738,7 +3883,7 @@ public static class BancoVelocidade {
         $u = $unidades[$cmb.SelectedIndex]
         $tam = [long]$tamanhos[$cmbTam.SelectedIndex]
         if ($u.Livre -lt ($tam + 512MB)) {
-            [void][System.Windows.Forms.MessageBox]::Show("A unidade $($u.Letra): tem só $('{0:N1}' -f ($u.Livre / 1GB)) GB livres. Escolha um arquivo menor ou libere espaço.", "Velocidade do Disco", 'OK', 'Warning'); return
+            [void][IdeiaInfo.Neon.Caixa]::Show("A unidade $($u.Letra): tem só $('{0:N1}' -f ($u.Livre / 1GB)) GB livres. Escolha um arquivo menor ou libere espaço.", "Velocidade do Disco", 'OK', 'Warning'); return
         }
         if (-not (Confirm-Acao "Vai gravar um arquivo temporário de $($cmbTam.Text) na unidade $($u.Letra): e apagar no fim.`nLeva cerca de 2 minutos. Feche os programas e não use o PC durante o teste.`n`nComeçar?" "Velocidade do Disco")) { return }
         for ($i = 0; $i -lt 8; $i++) { $estado.Res[$i] = -1 }
@@ -3802,7 +3947,7 @@ function Show-Uptime {
                             $uptime.Seconds
         
         Add-Log "Uptime: $uptimeString" -Type "Info"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             ("Tempo de atividade do sistema:`n" + $uptimeString),
             "Uptime",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -3810,7 +3955,7 @@ function Show-Uptime {
         )
     } catch {
         Add-Log "Erro ao obter uptime: $($_.Exception.Message)" -Type "Warning"
-        [System.Windows.Forms.MessageBox]::Show(
+        [IdeiaInfo.Neon.Caixa]::Show(
             "Não foi possível obter o tempo de atividade do sistema.",
             "Erro Uptime",
             [System.Windows.Forms.MessageBoxButtons]::OK,
@@ -3880,7 +4025,7 @@ function Play-ClosingAnimationAndClose {
     # V111: Avisa se ainda tem tarefa rodando em segundo plano
     if ($script:tarefasAtivas -ne $null -and $script:tarefasAtivas.Count -gt 0) {
         $nomes = ($script:tarefasAtivas | ForEach-Object { $_.Nome }) -join ", "
-        $r = [System.Windows.Forms.MessageBox]::Show("Ainda está em andamento: $nomes.`nSe fechar agora, a tarefa é interrompida.`n`nFechar mesmo assim?", "Tarefas em andamento", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        $r = [IdeiaInfo.Neon.Caixa]::Show("Ainda está em andamento: $nomes.`nSe fechar agora, a tarefa é interrompida.`n`nFechar mesmo assim?", "Tarefas em andamento", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
         if ($r -ne [System.Windows.Forms.DialogResult]::Yes) { return }
         foreach ($t in @($script:tarefasAtivas)) { Stop-Job -Job $t.Job -ErrorAction SilentlyContinue; Remove-Job -Job $t.Job -Force -ErrorAction SilentlyContinue }
         $script:tarefasAtivas.Clear()
@@ -3961,7 +4106,7 @@ $warnTextLight = [System.Drawing.Color]::FromArgb(255, 190, 90, 0)      # botõe
 
 # --- Configuracao Base do Formulario ---
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Ferramentas IDEIA INFORMÁTICA - V112"
+$form.Text = "Ferramentas IDEIA INFORMÁTICA - V113"
 $form.ClientSize = New-Object System.Drawing.Size(940, 700) # V111: Janela larga com log na lateral (altura ajustada no layout)
 $form.StartPosition = "CenterScreen"
 $form.TopMost = $false
@@ -4021,26 +4166,29 @@ function Get-PcResumo {
     return ($linha1 -join "   •   ") + "`n" + ($linha2 -join "   •   ")
 }
 
-$header = New-Object System.Windows.Forms.Panel
+# V113: kit neon já na tela principal (mesmo visual das outras janelas)
+$script:currentTheme = 'dark'
+Initialize-Neon
+$form.Add_HandleCreated({ param($s, $e) Set-TituloEscuro $s.Handle ($script:currentTheme -ne 'light') })
+$header = New-Object IdeiaInfo.Neon.Cabecalho
 $header.Location = New-Object System.Drawing.Point(0, 0)
 $header.Size = New-Object System.Drawing.Size($form.ClientSize.Width, 84)
-$header.BackColor = $accentColor
 $header.Visible = $false
 $form.Controls.Add($header)
 $ControlsToAnimate.Add($header)
 
 $labelPcInfo = New-Object System.Windows.Forms.Label
-$labelPcInfo.Location = New-Object System.Drawing.Point(20, 44)
-$labelPcInfo.Size = New-Object System.Drawing.Size(560, 36)
+$labelPcInfo.Location = New-Object System.Drawing.Point(40, 44)
+$labelPcInfo.Size = New-Object System.Drawing.Size(640, 36)
 $labelPcInfo.Font = $headerInfoFont
-$labelPcInfo.ForeColor = [System.Drawing.Color]::FromArgb(255, 225, 238, 252)
-$labelPcInfo.BackColor = $accentColor
+$labelPcInfo.ForeColor = [IdeiaInfo.Neon.Paleta]::Apagado
+$labelPcInfo.BackColor = [System.Drawing.Color]::Transparent
 $labelPcInfo.Text = Get-PcResumo
 $header.Controls.Add($labelPcInfo)
 
 # --- Titulo (com Easter Eggs Uptime e Shake V91) ---
-$label = New-Object System.Windows.Forms.Label; $label.Location = New-Object System.Drawing.Point(18, 10); $label.Size = New-Object System.Drawing.Size(450, 32); # V111: Agora é o título do cabeçalho
-$label.Text = "IDEIA INFORMÁTICA  ·  Ferramentas"; $label.Font = $headerTitleFont; $label.ForeColor = [System.Drawing.Color]::White; $label.BackColor = $accentColor
+$label = New-Object System.Windows.Forms.Label; $label.Location = New-Object System.Drawing.Point(36, 10); $label.Size = New-Object System.Drawing.Size(560, 32); # V111: Agora é o título do cabeçalho
+$label.Text = "IDEIA INFORMÁTICA  ·  Ferramentas"; $label.Font = $headerTitleFont; $label.ForeColor = [IdeiaInfo.Neon.Paleta]::Texto; $label.BackColor = [System.Drawing.Color]::Transparent
 $label.Visible = $false
 $label.Cursor = [System.Windows.Forms.Cursors]::Hand # Indica clicável
 $label.Add_Click({
@@ -4067,7 +4215,7 @@ if (Test-Path $matrixIconPath) {
     # A POSICAO SERA DEFINIDA NO EVENTO SHOWN
     $matrixIcon.Size = New-Object System.Drawing.Size($iconSize, $iconSize)
     $matrixIcon.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
-    $matrixIcon.BackColor = $accentColor # Cor inicial
+    $matrixIcon.BackColor = [System.Drawing.Color]::Transparent
     $matrixIcon.Cursor = [System.Windows.Forms.Cursors]::Hand
     $matrixIcon.Visible = $false
     try {
@@ -4146,15 +4294,24 @@ function Set-Theme {
         $logBg = $darkLogBackColor; $logFg = $darkLogForeColor
     }
 
-    $sectionFg = if ($ThemeName -eq 'light') { $accentTextLight } else { $accentTextDark }
-    $warnFg = if ($ThemeName -eq 'light') { $warnTextLight } else { $warnTextDark }
+    # V113: a paleta neon (escura ou clara) manda em tudo; as cores antigas ficam só de reserva
+    $script:currentTheme = $ThemeName
+    Initialize-Neon
+    $P = [IdeiaInfo.Neon.Paleta]
+    $bgColor = $P::Fundo; $fgColor = $P::Texto; $btnBg = $P::Painel2; $btnFg = $P::Texto
+    $btnBorder = $P::Linha; $btnHover = $P::Painel; $btnDown = $P::Painel; $logBg = $P::Painel; $logFg = $P::Texto
+    $sectionFg = $P::Ciano
+    $warnFg = $P::Ambar
+    if ($form.IsHandleCreated) { Set-TituloEscuro $form.Handle ($ThemeName -ne 'light') }
+    foreach ($k in $script:cartoesPrincipal) { $k.BackColor = $P::Painel; $k.CorTitulo = $P::Ciano }
+    if ($labelLog -ne $null) { $labelLog.BackColor = $P::Painel; $labelLog.CorTitulo = $P::Ciano }
+    $label.ForeColor = $P::Texto; $labelPcInfo.ForeColor = $P::Apagado
 
     $form.BackColor = $bgColor; $form.ForeColor = $fgColor
     # V111: Título e ícones ficam no cabeçalho azul, que não muda com o tema
-    $labelCredit.BackColor = $bgColor; $labelCredit.ForeColor = $fgColor
+    $labelCredit.BackColor = $bgColor; $labelCredit.ForeColor = $P::Apagado
 
     # V109: Atualiza log e logbox
-    if ($labelLog -ne $null) { $labelLog.BackColor = $bgColor; $labelLog.ForeColor = $sectionFg }
     if ($script:logBox -ne $null) { $script:logBox.BackColor = $logBg; $script:logBox.ForeColor = $logFg }
 
     if ($robotImage -ne $null) { $robotImage.BackColor = $bgColor }
@@ -4169,7 +4326,10 @@ function Set-Theme {
     foreach ($btn in $allButtons) {
         $currentFont = if ($btn -eq $buttonExit -or $btn -eq $buttonExitRestart) { $defaultFont } else { $buttonFont }
         Style-ButtonWithTheme $btn $btn.Text ($ToolTip.GetToolTip($btn)) $currentFont $btnBg $btnFg $btnBorder $btnHover $btnDown
+        if ($btn -is [IdeiaInfo.Neon.Botao]) { $btn.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Bloco }
     }
+    if ($buttonExit -is [IdeiaInfo.Neon.Botao]) { $buttonExit.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Fantasma }
+    if ($buttonExitRestart -is [IdeiaInfo.Neon.Botao]) { $buttonExitRestart.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Contorno; $buttonExitRestart.ForeColor = $P::Vermelho }
     # V111: Botões que mexem em segurança ficam com texto laranja
     foreach ($btn in @($buttonSmb, $buttonDisableBitLocker, $buttonControleInteligente)) { if ($btn -ne $null) { $btn.ForeColor = $warnFg } }
     $script:currentTheme = $ThemeName
@@ -4184,7 +4344,7 @@ function Set-Theme {
 # # GRUPO 1: CONFIGURACAO INICIAL ... (Botoes 1 a 4)
 # ######################################
 # --- Botao 1: Mudar Nomes (V108) ---
-$buttonRename = New-Object System.Windows.Forms.Button
+$buttonRename = New-Object IdeiaInfo.Neon.Botao
 $buttonRename.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
 $buttonRename.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonRename "1. Mudar Nomes" "Muda nome do PC e Nome Completo do usuário atual." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor # V107: Texto e Tooltip atualizados
@@ -4192,7 +4352,7 @@ $buttonRename.Add_MouseEnter({ Play-HoverSound }); $buttonRename.Add_Click({ Pla
 $buttonRename.Visible = $false; $form.Controls.Add($buttonRename); $ControlsToAnimate.Add($buttonRename)
 
 # --- Botao 2: Mostrar Icones Desktop ---
-$buttonDesktopIcons = New-Object System.Windows.Forms.Button
+$buttonDesktopIcons = New-Object IdeiaInfo.Neon.Botao
 $buttonDesktopIcons.Location = New-Object System.Drawing.Point($Column2X, $ButtonY)
 $buttonDesktopIcons.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonDesktopIcons "2. Mostrar Icones" "Mostra os icones 'Computador', 'Ficheiros do Utilizador' e 'Rede' na Area de Trabalho." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4202,7 +4362,7 @@ $buttonDesktopIcons.Visible = $false; $form.Controls.Add($buttonDesktopIcons); $
 $ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa a linha
 
 # --- Botao 3: Definir Energia (Combinado) ---
-$buttonPower = New-Object System.Windows.Forms.Button
+$buttonPower = New-Object IdeiaInfo.Neon.Botao
 $buttonPower.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
 $buttonPower.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonPower "3. Definir Energia" "Define o plano de energia para 'Alto Desempenho' e configura para nunca desligar o monitor ou suspender (na Tomada e Bateria)." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4210,7 +4370,7 @@ $buttonPower.Add_MouseEnter({ Play-HoverSound }); $buttonPower.Add_Click({ Play-
 $buttonPower.Visible = $false; $form.Controls.Add($buttonPower); $ControlsToAnimate.Add($buttonPower)
 
 # --- Botao 4: Desativar Inicializacao Rapida ---
-$buttonFastStartup = New-Object System.Windows.Forms.Button
+$buttonFastStartup = New-Object IdeiaInfo.Neon.Botao
 $buttonFastStartup.Location = New-Object System.Drawing.Point($Column2X, $ButtonY)
 $buttonFastStartup.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonFastStartup "4. Desat. Init. Rapida" "Desativa a funcionalidade de Inicializacao Rapida do Windows. Requer reinicio." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4223,7 +4383,7 @@ $ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa a linha
 # # GRUPO 2: HARDWARE E DIAGNOSTICO ... (Botoes 5 a 7)
 # ######################################
 # --- Botao 5: Diagnostico de Drivers ---
-$buttonDriverDiag = New-Object System.Windows.Forms.Button
+$buttonDriverDiag = New-Object IdeiaInfo.Neon.Botao
 $buttonDriverDiag.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
 $buttonDriverDiag.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonDriverDiag "5. Diagnostico Drivers" "Abre Gestor de Dispositivos, DxDiag (Video/Som) e Camera para verificacao." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4231,7 +4391,7 @@ $buttonDriverDiag.Add_MouseEnter({ Play-HoverSound }); $buttonDriverDiag.Add_Cli
 $buttonDriverDiag.Visible = $false; $form.Controls.Add($buttonDriverDiag); $ControlsToAnimate.Add($buttonDriverDiag)
 
 # --- Botao 6: Configurar Impressora ---
-$buttonPrinter = New-Object System.Windows.Forms.Button
+$buttonPrinter = New-Object IdeiaInfo.Neon.Botao
 $buttonPrinter.Location = New-Object System.Drawing.Point($Column2X, $ButtonY)
 $buttonPrinter.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonPrinter "6. Configurar Impressora" "Inicia o assistente para criar um utilizador 'Impressora', aplicar correcoes e partilhar uma impressora." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4241,7 +4401,7 @@ $buttonPrinter.Visible = $false; $form.Controls.Add($buttonPrinter); $ControlsTo
 $ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa a linha
 
 # --- Botao 7: Reiniciar Spooler ---
-$buttonSpooler = New-Object System.Windows.Forms.Button
+$buttonSpooler = New-Object IdeiaInfo.Neon.Botao
 $buttonSpooler.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
 $buttonSpooler.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonSpooler "7. Reiniciar Spooler" "Para e reinicia o servico Spooler de Impressao. Util para resolver problemas de impressao." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4254,7 +4414,7 @@ $buttonSpooler.Visible = $false; $form.Controls.Add($buttonSpooler); $ControlsTo
 # ######################################
 
 # --- Botao 8: Abrir Ninite.com ---
-$buttonNinite = New-Object System.Windows.Forms.Button
+$buttonNinite = New-Object IdeiaInfo.Neon.Botao
 $buttonNinite.Location = New-Object System.Drawing.Point($Column2X, $ButtonY)
 $buttonNinite.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonNinite "8. Abrir Ninite.com" "Abre Ninite.com no navegador para instalar varios aplicativos populares de uma vez." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4264,7 +4424,7 @@ $buttonNinite.Visible = $false; $form.Controls.Add($buttonNinite); $ControlsToAn
 $ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa a linha
 
 # --- Botao 9: Abrir Link de Download do Office 365 ---
-$buttonDownloadOffice = New-Object System.Windows.Forms.Button
+$buttonDownloadOffice = New-Object IdeiaInfo.Neon.Botao
 $buttonDownloadOffice.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
 $buttonDownloadOffice.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonDownloadOffice "9. Download Office" "Abre o link direto para download do instalador online do Office 365 ProPlus x64 PT-BR." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4272,7 +4432,7 @@ $buttonDownloadOffice.Add_MouseEnter({ Play-HoverSound }); $buttonDownloadOffice
 $buttonDownloadOffice.Visible = $false; $form.Controls.Add($buttonDownloadOffice); $ControlsToAnimate.Add($buttonDownloadOffice)
 
 # --- Botao 10: Criar Atalhos Office ---
-$buttonOfficeShortcuts = New-Object System.Windows.Forms.Button
+$buttonOfficeShortcuts = New-Object IdeiaInfo.Neon.Botao
 $buttonOfficeShortcuts.Location = New-Object System.Drawing.Point($Column2X, $ButtonY)
 $buttonOfficeShortcuts.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonOfficeShortcuts "10. Criar Atalhos Office" "Tenta encontrar Word, Excel e PowerPoint e cria atalhos na Area de Trabalho." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4286,7 +4446,7 @@ $ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa a linha
 # ######################################
 
 # --- Botao 11: Corrigir Compartilhamento de Rede (SMB) ---
-$buttonSmb = New-Object System.Windows.Forms.Button
+$buttonSmb = New-Object IdeiaInfo.Neon.Botao
 $buttonSmb.Location = New-Object System.Drawing.Point($Column1X, $ButtonY)
 $buttonSmb.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonSmb "11. Corrigir Rede (SMB)" "AVISO: Reduz a seguranca. Permite acesso a partilhas de rede antigas. Requer reinicio." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4294,7 +4454,7 @@ $buttonSmb.Add_MouseEnter({ Play-HoverSound }); $buttonSmb.Add_Click({ Play-Clic
 $buttonSmb.Visible = $false; $form.Controls.Add($buttonSmb); $ControlsToAnimate.Add($buttonSmb)
 
 # --- Botao 12: Ativar Windows e Office ---
-$buttonNew = New-Object System.Windows.Forms.Button
+$buttonNew = New-Object IdeiaInfo.Neon.Botao
 $buttonNew.Location = New-Object System.Drawing.Point($Column2X, $ButtonY)
 $buttonNew.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonNew "12. Ativar Windows/Office" "Executa o script de ativacao personalizado (Apenas para Laboratorio)." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4304,7 +4464,7 @@ $buttonNew.Visible = $false; $form.Controls.Add($buttonNew); $ControlsToAnimate.
 $ButtonY += $ButtonHeight + $ButtonSpacing # Incrementa a linha
 
 # --- Botao 13: Desativar BitLocker (Lab) ---
-$buttonDisableBitLocker = New-Object System.Windows.Forms.Button
+$buttonDisableBitLocker = New-Object IdeiaInfo.Neon.Botao
 $buttonDisableBitLocker.Location = New-Object System.Drawing.Point($Column1X, $ButtonY) # Coluna 1
 $buttonDisableBitLocker.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonDisableBitLocker "13. Desativar BitLocker" "PERIGO: Inicia a descriptografia permanente da unidade C:. Use apenas em laboratorio." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4312,7 +4472,7 @@ $buttonDisableBitLocker.Add_MouseEnter({ Play-HoverSound }); $buttonDisableBitLo
 $buttonDisableBitLocker.Visible = $false; $form.Controls.Add($buttonDisableBitLocker); $ControlsToAnimate.Add($buttonDisableBitLocker)
 
 # --- Botao 14: Instalar Win 11 (Bypass) - (NOVO V102) ---
-$buttonInstallWin11 = New-Object System.Windows.Forms.Button
+$buttonInstallWin11 = New-Object IdeiaInfo.Neon.Botao
 $buttonInstallWin11.Location = New-Object System.Drawing.Point($Column2X, $ButtonY) # Coluna 2
 $buttonInstallWin11.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
 Style-ButtonWithTheme $buttonInstallWin11 "14. Instalar Win 11" "Inicia a instalação do Win 11 a partir de uma ISO montada, ignorando os requisitos (TPM/CPU)." $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
@@ -4324,7 +4484,7 @@ $buttonInstallWin11.Visible = $false; $form.Controls.Add($buttonInstallWin11); $
 # ######################################
 function New-BotaoFerramenta {
     param([string]$Texto, [string]$Dica, [scriptblock]$Acao)
-    $b = New-Object System.Windows.Forms.Button
+    $b = New-Object IdeiaInfo.Neon.Botao
     Style-ButtonWithTheme $b $Texto $Dica $buttonFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
     $b.Add_MouseEnter({ Play-HoverSound }); $b.Add_Click($Acao)
     $b.Visible = $false; $form.Controls.Add($b)
@@ -4352,10 +4512,10 @@ $Secoes = @(
     @{ Titulo = "IMPRESSORA E REDE";        Botoes = @($buttonPrinter, $buttonSpooler, $buttonSmb, $buttonTestarRede, $buttonRepararRede) },
     @{ Titulo = "PROGRAMAS E INSTALAÇÃO";   Botoes = @($buttonNinite, $buttonDownloadOffice, $buttonOfficeShortcuts, $buttonNew, $buttonInstallWin11, $buttonBackupDrivers) }
 )
-$LayoutMargin = 20; $LayoutCols = 3; $LayoutGap = 10
-$ButtonHeight = 36; $ButtonWidth = 190
+$LayoutMargin = 16; $LayoutCols = 3; $LayoutGap = 8; $PadCartao = 12
+$ButtonHeight = 36; $ButtonWidth = 192
 $AreaBotoesW = $LayoutCols * $ButtonWidth + ($LayoutCols - 1) * $LayoutGap
-$script:sectionTitles = @(); $script:sectionLines = @(); $script:todosBotoes = @()
+$script:sectionTitles = @(); $script:sectionLines = @(); $script:todosBotoes = @(); $script:cartoesPrincipal = @()
 
 # Reordena a animação de abertura: cabeçalho, depois cada seção (título + botões)
 $headerItems = @($ControlsToAnimate | Where-Object { $_ -eq $header -or $_ -eq $label -or $_ -eq $matrixIcon })
@@ -4366,29 +4526,19 @@ $TopoConteudo = $header.Height + 14
 $ButtonY = $TopoConteudo
 $numeroBotao = 0
 foreach ($secao in $Secoes) {
-    $secTitle = New-Object System.Windows.Forms.Label
-    $secTitle.Location = New-Object System.Drawing.Point($LayoutMargin, $ButtonY)
-    $secTitle.AutoSize = $true
-    $secTitle.Text = $secao.Titulo
-    $secTitle.Font = $sectionFont
-    $secTitle.ForeColor = $accentTextDark; $secTitle.BackColor = $darkBackColor
-    $secTitle.Visible = $false
-    $form.Controls.Add($secTitle); $ControlsToAnimate.Add($secTitle)
-    $script:sectionTitles += $secTitle
+    # V113: a seção é um cartão neon (o título fica desenhado no próprio cartão)
+    $rows = [math]::Ceiling($secao.Botoes.Count / $LayoutCols)
+    $cartaoSec = New-Cartao -X $LayoutMargin -Y $ButtonY -Largura ($AreaBotoesW + 2 * $PadCartao) -Altura (34 + $rows * ($ButtonHeight + 8) + 4) -Titulo $secao.Titulo
+    $cartaoSec.CorTitulo = [IdeiaInfo.Neon.Paleta]::Ciano
+    $cartaoSec.Visible = $false
+    $form.Controls.Add($cartaoSec); $ControlsToAnimate.Add($cartaoSec)
+    $script:cartoesPrincipal += $cartaoSec
 
-    $secLine = New-Object System.Windows.Forms.Label
-    $secLine.Location = New-Object System.Drawing.Point($LayoutMargin, ($ButtonY + 19))
-    $secLine.Size = New-Object System.Drawing.Size($AreaBotoesW, 1)
-    $secLine.BackColor = $darkButtonBorderColor
-    $secLine.Visible = $false
-    $form.Controls.Add($secLine); $ControlsToAnimate.Add($secLine)
-    $script:sectionLines += $secLine
-
-    $ButtonY += 26
     $i = 0
     foreach ($btn in $secao.Botoes) {
         $col = $i % $LayoutCols; $row = [math]::Floor($i / $LayoutCols)
-        $btn.Location = New-Object System.Drawing.Point(($LayoutMargin + $col * ($ButtonWidth + $LayoutGap)), ($ButtonY + $row * ($ButtonHeight + 8)))
+        $cartaoSec.Controls.Add($btn)
+        $btn.Location = New-Object System.Drawing.Point(($PadCartao + $col * ($ButtonWidth + $LayoutGap)), (32 + $row * ($ButtonHeight + 8)))
         $btn.Size = New-Object System.Drawing.Size($ButtonWidth, $ButtonHeight)
         # Numera na ordem em que aparece na tela (troca o número antigo do texto)
         $numeroBotao++
@@ -4397,37 +4547,32 @@ foreach ($secao in $Secoes) {
         $script:todosBotoes += $btn
         $i++
     }
-    $rows = [math]::Ceiling($secao.Botoes.Count / $LayoutCols)
-    $ButtonY += $rows * ($ButtonHeight + 8) + 8
+    $ButtonY += $cartaoSec.Height + 10
 }
-$FimBotoesY = $ButtonY - 8
+$FimBotoesY = $ButtonY - 10
 
 # --- ### ÁREA DE LOG (V111: na lateral direita) ### ---
-$LogX = $LayoutMargin + $AreaBotoesW + 20
+$LogX = $LayoutMargin + $AreaBotoesW + 2 * $PadCartao + 12
 $LogW = $form.ClientSize.Width - $LogX - $LayoutMargin
 
 # --- Titulo do Log ---
-$labelLog = New-Object System.Windows.Forms.Label
-$labelLog.Location = New-Object System.Drawing.Point($LogX, $TopoConteudo)
-$labelLog.Size = New-Object System.Drawing.Size($LogW, 20)
-$labelLog.Text = "LOG DE ATIVIDADES"
-$labelLog.Font = $sectionFont
-$labelLog.ForeColor = $accentTextDark   # (cor definida pelo tema)
-$labelLog.BackColor = $darkBackColor
+# V113: o "título do log" agora é o cartão onde a caixa de log fica
+$labelLog = New-Cartao -X $LogX -Y $TopoConteudo -Largura $LogW -Altura ($FimBotoesY - $TopoConteudo) -Titulo "Log de atividades"
+$labelLog.CorTitulo = [IdeiaInfo.Neon.Paleta]::Ciano
 $labelLog.Visible = $false
 $form.Controls.Add($labelLog)
 
 # --- Caixa de Log (RichTextBox) ---
 $logBox = New-Object System.Windows.Forms.RichTextBox
-$logBox.Location = New-Object System.Drawing.Point($LogX, ($TopoConteudo + 26))
-$logBox.Size = New-Object System.Drawing.Size($LogW, ($FimBotoesY - $TopoConteudo - 26))
+$logBox.Location = New-Object System.Drawing.Point(12, 32)
+$logBox.Size = New-Object System.Drawing.Size(($LogW - 20), ($FimBotoesY - $TopoConteudo - 44))
 $logBox.Font = $logFont
 $logBox.BackColor = $darkLogBackColor # V109: Cor de fundo específica
 $logBox.ForeColor = $darkLogForeColor # V109: Cor de texto específica
 $logBox.ReadOnly = $true
-$logBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+$logBox.BorderStyle = [System.Windows.Forms.BorderStyle]::None
 $logBox.Visible = $false
-$form.Controls.Add($logBox)
+$labelLog.Controls.Add($logBox)
 $script:logBox = $logBox # Armazena na variável global
 
 $ButtonY = $FimBotoesY + 14 # Linha do rodapé (Sair / Reiniciar / créditos)
@@ -4440,7 +4585,7 @@ $ButtonY = $FimBotoesY + 14 # Linha do rodapé (Sair / Reiniciar / créditos)
 # ######################################
 
 # --- Botao Sair (Não numerado) ---
-$buttonExit = New-Object System.Windows.Forms.Button; $buttonExit.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 120), $ButtonY); $buttonExit.Size = New-Object System.Drawing.Size(100, 30);
+$buttonExit = New-Object IdeiaInfo.Neon.Botao; $buttonExit.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 116), $ButtonY); $buttonExit.Size = New-Object System.Drawing.Size(100, 32);
 Style-ButtonWithTheme $buttonExit "Sair" "Fecha a ferramenta. (Shift+Click para Easter Egg)" $defaultFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
 $buttonExit.Add_MouseEnter({ Play-HoverSound });
 $buttonExit.Add_Click({
@@ -4471,12 +4616,12 @@ $buttonExit.Add_Click({
 $buttonExit.Visible = $false; $form.Controls.Add($buttonExit); $ControlsToAnimate.Add($buttonExit);
 
 # --- Botao Reiniciar (Não numerado) ---
-$buttonExitRestart = New-Object System.Windows.Forms.Button; $buttonExitRestart.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 230), $ButtonY); $buttonExitRestart.Size = New-Object System.Drawing.Size(100, 30);
+$buttonExitRestart = New-Object IdeiaInfo.Neon.Botao; $buttonExitRestart.Location = New-Object System.Drawing.Point(($form.ClientSize.Width - 224), $ButtonY); $buttonExitRestart.Size = New-Object System.Drawing.Size(100, 32);
 Style-ButtonWithTheme $buttonExitRestart "Reiniciar" "Reinicia o computador." $defaultFont $darkButtonBackColor $darkButtonForeColor $darkButtonBorderColor $darkButtonMouseOverColor $darkButtonMouseDownColor
 $buttonExitRestart.Add_MouseEnter({ Play-HoverSound });
 $buttonExitRestart.Add_Click({
     Play-ClickSound
-    $confirmRestart = [System.Windows.Forms.MessageBox]::Show("Tem a certeza que deseja reiniciar o computador agora?", "Confirmar Reinicio", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    $confirmRestart = [IdeiaInfo.Neon.Caixa]::Show("Tem a certeza que deseja reiniciar o computador agora?", "Confirmar Reinicio", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
     if ($confirmRestart -eq 'Yes') {
         # V103: Parar a musica antes de reiniciar
         if ($backgroundMusicPlayer -ne $null) { try { $backgroundMusicPlayer.Stop() } catch {} }
@@ -4517,14 +4662,15 @@ if (Test-Path $robotPath) {
 
 # --- Creditos ---
 # --- V112: Botão "Mais Ferramentas" (abre o submenu com as ferramentas extras) ---
-$buttonMais = New-Object System.Windows.Forms.Button
+$buttonMais = New-Object IdeiaInfo.Neon.Botao
 $buttonMais.Location = New-Object System.Drawing.Point($LayoutMargin, $ButtonY)
-$buttonMais.Size = New-Object System.Drawing.Size($ButtonWidth, 30)
+$buttonMais.Size = New-Object System.Drawing.Size(($ButtonWidth + 20), 34)
 Style-ButtonWithTheme $buttonMais ("Mais Ferramentas  " + [char]0x25B8) "Pós-formatação, remover apps, data e hora, chave da BIOS, ponto de restauração, teste de disco, chkdsk, teste de tela e teclado, Wi-Fi." $buttonFont $accentColor ([System.Drawing.Color]::White) $accentColor ([System.Drawing.Color]::FromArgb(255, 0, 95, 170)) ([System.Drawing.Color]::FromArgb(255, 0, 80, 145))
+$buttonMais.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Principal
 $buttonMais.Add_Click({ Play-ClickSound; Show-MaisFerramentas })
 $buttonMais.Visible = $false; $form.Controls.Add($buttonMais); $ControlsToAnimate.Add($buttonMais)
 
-$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(($LayoutMargin + $ButtonWidth + 16), $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 30); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V112"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
+$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(($LayoutMargin + $ButtonWidth + 36), $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 34); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V113"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
 $labelCredit.Visible = $false;
 # V111: Easter egg "Fuleiro" (5 cliques nos créditos) removido
 
@@ -4610,7 +4756,7 @@ $form.Add_FormClosing({
 })
 
 # --- V111: Altura da janela conforme o conteúdo e cores iniciais ---
-$form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($labelCredit.Bottom + 14))
+$form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($labelCredit.Bottom + 12))
 Set-Theme -ThemeName 'dark'
 
 # --- Mostrar a janela ---
