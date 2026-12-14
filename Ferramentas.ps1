@@ -1096,7 +1096,7 @@ function Get-InfoPCTexto {
                 if ($r.Temperature) { $extra += "Temp $($r.Temperature)°C" }
                 if ($d.MediaType -ne 'HDD') {
                     $vs = Get-VidaSmart -Numero ([int]$d.DeviceId)
-                    if ($vs) { $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%)" }
+                    if ($vs) { $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%)" + $(if ($vs.Aviso) { " - ATENÇÃO: $($vs.Aviso)" } else { '' }) }
                     elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($d.BusType)" -eq 'NVMe')) { $extra += "Desgaste $($r.Wear)%" }
                     else { $extra += "Desgaste não informado" }
                 }
@@ -3014,7 +3014,8 @@ public static class LinkSata {
 
 function Get-VidaDosBytes {
     # Calcula a vida restante do SSD a partir da tabela SMART crua (VendorSpecific), conforme a família da controladora.
-    # Cada fabricante usa números diferentes; usar o atributo errado dá "0% de desgaste" em SSD gasto.
+    # Cada fabricante grava a vida de um jeito; as regras abaixo seguem as do CrystalDiskInfo.
+    # Quando duas leituras independentes discordam (mais de 15 pontos), devolve também um Aviso para o técnico conferir.
     param([byte[]]$v, [string]$Modelo = '')
     $norm = @{}; $raw = @{}
     for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) {
@@ -3023,27 +3024,55 @@ function Get-VidaDosBytes {
         $r = [long]0; for ($b = 5; $b -ge 0; $b--) { $r = $r * 256 + [long]$v[$k + 5 + $b] }
         $raw[$id] = $r
     }
-    # 1) Silicon Motion / Maxio e SSDs genéricos (MACROVIP, etc.): 164-168 são contagens de apagamento.
-    #    167 = média de ciclos já feitos, 168 = ciclos garantidos pelo fabricante, 169 = vida restante (%).
-    #    Nesses o 177 fica travado em 100 e não serve. Usa o resultado mais pessimista.
+    $ok = { param($x) $x -ge 1 -and $x -le 100 }
+    $principal = $null; $outras = @()
+
     if ((@(164, 165, 166, 167, 168) | Where-Object { $raw.ContainsKey($_) }).Count -eq 5) {
+        # 1) Silicon Motion / Maxio e SSDs genéricos (MACROVIP, etc.): 167 = média de ciclos feitos, 168 = ciclos garantidos,
+        #    169 = vida restante (%). Nesses o 177 fica travado em 100 e não serve. Vale o mais pessimista.
         $opcoes = @()
         $media = $raw[167] -band 0xFFFF; $ciclos = $raw[168] -band 0xFFFF
         if ($ciclos -ge 100) {
-            $vida = [int][Math]::Max(0, [Math]::Min(100, [Math]::Floor(100 - 100.0 * $media / $ciclos)))
-            $opcoes += @{ Vida = $vida; Atributo = "167/168: média de $media de $ciclos ciclos" }
+            $opcoes += @{ Vida = [int][Math]::Max(0, [Math]::Min(100, [Math]::Floor(100 - 100.0 * $media / $ciclos))); Atributo = "167/168: média de $media de $ciclos ciclos" }
         }
-        if ($raw.ContainsKey(169) -and $raw[169] -ge 1 -and $raw[169] -le 100) { $opcoes += @{ Vida = [int]$raw[169]; Atributo = '169' } }
-        if ($opcoes.Count) { return ($opcoes | Sort-Object { $_.Vida } | Select-Object -First 1) }
+        if ($raw.ContainsKey(169) -and (& $ok $raw[169])) { $opcoes += @{ Vida = [int]$raw[169]; Atributo = '169' } }
+        if ($opcoes.Count) {
+            $ordem = @($opcoes | Sort-Object { $_.Vida })
+            $principal = $ordem[0]; $outras = @($ordem | Select-Object -Skip 1)
+        }
+    } elseif ($raw.ContainsKey(231) -and $raw.ContainsKey(244) -and $raw.ContainsKey(245)) {
+        # 2) Controladora Phison (Kingston A400/KC600 e outras marcas: têm 244/245 = média/máximo de apagamentos):
+        #    a vida é o valor BRUTO do 231; o normalizado pode vir invertido (ex.: bruto 80 e normalizado 20).
+        $bruto = [int]($raw[231] -band 0xFF)
+        if (& $ok $bruto) { $principal = @{ Vida = $bruto; Atributo = '231 (bruto, Phison)' } }
+        elseif (& $ok $norm[231]) { $principal = @{ Vida = $norm[231]; Atributo = '231' } }
+    } else {
+        # 3) Valor normalizado (100 = novo): 231 = SSD Life Left, 202 = Crucial/Micron, 233 = Intel/SanDisk, 230 = WD
+        foreach ($id in 231, 202, 233, 230) {
+            if ($norm.ContainsKey($id) -and (& $ok $norm[$id])) {
+                $item = @{ Vida = $norm[$id]; Atributo = "$id" }
+                if ($principal) { $outras += $item } else { $principal = $item }
+            }
+        }
+        # 4) 177 = Wear Leveling: confiável na Samsung; em outras marcas só se já saiu do 100
+        if ($norm.ContainsKey(177) -and $norm[177] -ge 1 -and ($norm[177] -lt 100 -or $Modelo -match 'Samsung')) {
+            $item = @{ Vida = $norm[177]; Atributo = '177' }
+            if ($Modelo -match 'Samsung' -or -not $principal) { if ($principal) { $outras += $principal }; $principal = $item } else { $outras += $item }
+        }
+        if ($principal -and $raw.ContainsKey(169) -and (& $ok $raw[169])) { $outras += @{ Vida = [int]$raw[169]; Atributo = '169' } }
+        # 231 com bruto e normalizado somando 100: pode estar invertido (mesmo caso do Phison)
+        if ($principal -and $principal.Atributo -eq '231') {
+            $b231 = [int]($raw[231] -band 0xFF)
+            if ((& $ok $b231) -and $b231 -ne $norm[231] -and ($b231 + $norm[231]) -eq 100) { $outras += @{ Vida = $b231; Atributo = '231 (bruto)' } }
+        }
     }
-    # 2) Valor normalizado (100 = novo): 231 = SSD Life Left (Kingston/Phison e outros),
-    #    202 = Percent Lifetime Remain (Crucial/Micron), 233 = Media Wearout (Intel).
-    foreach ($id in 231, 202, 233) {
-        if ($norm.ContainsKey($id) -and $norm[$id] -ge 1 -and $norm[$id] -le 100) { return @{ Vida = $norm[$id]; Atributo = "$id" } }
+    if (-not $principal) { return $null }
+    $res = @{ Vida = [int]$principal.Vida; Atributo = $principal.Atributo; Aviso = '' }
+    $diverge = @($outras | Where-Object { [Math]::Abs([int]$_.Vida - $res.Vida) -gt 15 }) | Select-Object -First 1
+    if ($diverge) {
+        $res.Aviso = "o SSD informa a vida de dois jeitos ($($res.Vida)% pelo $($res.Atributo) e $($diverge.Vida)% pelo $($diverge.Atributo)): confira no CrystalDiskInfo"
     }
-    # 3) 177 = Wear Leveling: confiável na Samsung; em outras marcas só se já saiu do 100
-    if ($norm.ContainsKey(177) -and $norm[177] -ge 1 -and ($norm[177] -lt 100 -or $Modelo -match 'Samsung')) { return @{ Vida = $norm[177]; Atributo = '177' } }
-    return $null
+    return $res
 }
 
 function Get-VidaSmart {
@@ -3086,7 +3115,7 @@ function Get-SmartDisco {
             $vidaRestante = $null
             if ("$($pd.MediaType)" -ne 'HDD') {
                 $vs = Get-VidaSmart -Numero $Numero
-                if ($vs) { $vidaRestante = $vs.Vida; $info.VidaFonte = "SMART $($vs.Atributo)"; $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%, SMART $($vs.Atributo))" }
+                if ($vs) { $vidaRestante = $vs.Vida; $info.VidaFonte = "SMART $($vs.Atributo)"; $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%, SMART $($vs.Atributo))"; if ($vs.Aviso) { $motivos += $vs.Aviso; if ($status -eq 'BOM') { $status = 'ATENÇÃO' } } }
                 elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($pd.BusType)" -eq 'NVMe')) { $vidaRestante = 100 - [int]$r.Wear; $info.VidaFonte = 'Windows'; $extra += "Desgaste $($r.Wear)%" }
                 else { $extra += "Desgaste: este SSD não informa" }
             }
@@ -3176,10 +3205,18 @@ function Show-TesteDisco {
     $mistura = { param($a, $b, $t) [IdeiaInfo.Neon.Paleta]::Misturar($a, $b, $t) }
     # Grade da superfície: 480 blocos (30 x 16)
     $celulas = 480; $colunasGrade = 30; $tamCelula = 14
+    # Cores bem diferentes entre si: azul claro (rápido), azul forte, verde, amarelo, laranja, vermelho e bad block
+    $hex = { param($h) [System.Drawing.ColorTranslator]::FromHtml($h) }
+    $claro = $script:currentTheme -eq 'light'
     $corFaixa = @(
-        (& $mistura $c.Painel $c.Ciano 0.6), $c.Ciano, $c.Verde,
-        [System.Drawing.ColorTranslator]::FromHtml('#ffe600'), $c.Ambar, $c.Vermelho, $c.Magenta)
-    $nomesFaixa = @('< 5 ms', '< 20 ms', '< 50 ms', '< 150 ms', '< 500 ms', '> 500 ms', 'Erro')
+        (& $hex $(if ($claro) { '#7cc8ff' } else { '#a8e4ff' })),   # < 5 ms: azul bem clarinho
+        (& $hex '#1f5fff'),                                        # < 20 ms: azul forte
+        (& $hex $(if ($claro) { '#12b35a' } else { '#22d46a' })),   # < 50 ms: verde
+        (& $hex $(if ($claro) { '#e6c200' } else { '#ffe100' })),   # < 150 ms: amarelo
+        (& $hex '#ff7a00'),                                        # < 500 ms: laranja
+        (& $hex '#e8102a'),                                        # > 500 ms: vermelho
+        (& $hex '#c026ff'))                                        # bad block: roxo
+    $nomesFaixa = @('< 5 ms', '< 20 ms', '< 50 ms', '< 150 ms', '< 500 ms', '> 500 ms', 'Bad block')
 
     $w = New-JanelaAuxiliar -Titulo "Teste de Disco  ·  SMART e superfície" -Largura 1000 -Altura 614
     $w.StartPosition = "CenterScreen"
@@ -3363,7 +3400,7 @@ function Show-TesteDisco {
     }
     $resumoSuperficie = {
         $erros = $estado.Cont[6]; $lentos = $estado.Cont[5]; $medios = $estado.Cont[4]
-        if ($erros -gt 0) { return @("RUIM", "$erros blocos com ERRO de leitura (setores defeituosos). Faça backup e troque o disco.") }
+        if ($erros -gt 0) { return @("RUIM", "$erros bad blocks (blocos que não conseguiu ler: setores defeituosos). Faça backup e troque o disco.") }
         if ($lentos -gt 5) { return @("ATENÇÃO", "$lentos blocos muito lentos (> 500 ms). Sinal de setores fracos.") }
         if ($lentos -gt 0 -or $medios -gt 10) { return @("OK", "Sem erros. Alguns blocos lentos ($lentos > 500 ms, $medios < 500 ms); pode ser uso do Windows no momento.") }
         return @("BOM", "Nenhum erro de leitura e nenhum bloco lento.")
@@ -3384,7 +3421,7 @@ function Show-TesteDisco {
         $chipSup.Text = "Superfície: $($r[0])"; $chipSup.Cor = & $corStatus $r[0]
         $lblVeredito.Text = "$pref$($r[1])"; $lblVeredito.ForeColor = $c.Texto
         $tipoLog = switch ($r[0]) { 'RUIM' { 'Error' } 'ATENÇÃO' { 'Warning' } default { 'Success' } }
-        Add-Log "Teste de disco $($estado.Modo) (Disco $($estado.Disco)): superfície $($r[0]), erros $($estado.Cont[6]), lentos $($estado.Cont[5]). SMART: $($estado.Smart.Status)." -Type $tipoLog
+        Add-Log "Teste de disco $($estado.Modo) (Disco $($estado.Disco)): superfície $($r[0]), bad blocks $($estado.Cont[6]), lentos $($estado.Cont[5]). SMART: $($estado.Smart.Status)." -Type $tipoLog
     }
 
     $timer.Add_Tick({
