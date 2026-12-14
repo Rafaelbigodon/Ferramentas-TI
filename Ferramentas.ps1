@@ -1098,6 +1098,7 @@ function Get-InfoPCTexto {
                     $vs = Get-VidaSmart -Numero ([int]$d.DeviceId)
                     if ($vs) { $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%)" }
                     elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($d.BusType)" -eq 'NVMe')) { $extra += "Desgaste $($r.Wear)%" }
+                    else { $extra += "Desgaste não informado" }
                 }
                 if ($r.PowerOnHours) { $extra += "Ligado $($r.PowerOnHours) h" }
                 if ($r.ReadErrorsTotal) { $extra += "Erros de leitura $($r.ReadErrorsTotal)" }
@@ -2372,10 +2373,42 @@ namespace IdeiaInfo {
 # # V112: TESTE DE DISCO (SMART detalhado + leitura da superfície)
 # # Nativo, sem programa de terceiros. Só LÊ o disco, nunca grava.
 # #############################################################################
+function Get-VidaDosBytes {
+    # Calcula a vida restante do SSD a partir da tabela SMART crua (VendorSpecific), conforme a família da controladora.
+    # Cada fabricante usa números diferentes; usar o atributo errado dá "0% de desgaste" em SSD gasto.
+    param([byte[]]$v, [string]$Modelo = '')
+    $norm = @{}; $raw = @{}
+    for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) {
+        $id = [int]$v[$k]; if ($id -eq 0) { continue }
+        $norm[$id] = [int]$v[$k + 3]
+        $r = [long]0; for ($b = 5; $b -ge 0; $b--) { $r = $r * 256 + [long]$v[$k + 5 + $b] }
+        $raw[$id] = $r
+    }
+    # 1) Silicon Motion / Maxio e SSDs genéricos (MACROVIP, etc.): 164-168 são contagens de apagamento.
+    #    167 = média de ciclos já feitos, 168 = ciclos garantidos pelo fabricante, 169 = vida restante (%).
+    #    Nesses o 177 fica travado em 100 e não serve. Usa o resultado mais pessimista.
+    if ((@(164, 165, 166, 167, 168) | Where-Object { $raw.ContainsKey($_) }).Count -eq 5) {
+        $opcoes = @()
+        $media = $raw[167] -band 0xFFFF; $ciclos = $raw[168] -band 0xFFFF
+        if ($ciclos -ge 100) {
+            $vida = [int][Math]::Max(0, [Math]::Min(100, [Math]::Floor(100 - 100.0 * $media / $ciclos)))
+            $opcoes += @{ Vida = $vida; Atributo = "167/168: média de $media de $ciclos ciclos" }
+        }
+        if ($raw.ContainsKey(169) -and $raw[169] -ge 1 -and $raw[169] -le 100) { $opcoes += @{ Vida = [int]$raw[169]; Atributo = '169' } }
+        if ($opcoes.Count) { return ($opcoes | Sort-Object { $_.Vida } | Select-Object -First 1) }
+    }
+    # 2) Valor normalizado (100 = novo): 231 = SSD Life Left (Kingston/Phison e outros),
+    #    202 = Percent Lifetime Remain (Crucial/Micron), 233 = Media Wearout (Intel).
+    foreach ($id in 231, 202, 233) {
+        if ($norm.ContainsKey($id) -and $norm[$id] -ge 1 -and $norm[$id] -le 100) { return @{ Vida = $norm[$id]; Atributo = "$id" } }
+    }
+    # 3) 177 = Wear Leveling: confiável na Samsung; em outras marcas só se já saiu do 100
+    if ($norm.ContainsKey(177) -and $norm[177] -ge 1 -and ($norm[177] -lt 100 -or $Modelo -match 'Samsung')) { return @{ Vida = $norm[177]; Atributo = '177' } }
+    return $null
+}
+
 function Get-VidaSmart {
     # Vida restante do SSD lida direto do SMART (o "Wear" do Windows vem 0 em quase todo SSD SATA).
-    # 231 = SSD Life Left (Kingston/Phison e outros), 177 = Wear Leveling (Samsung),
-    # 202 = Percent Lifetime Remain (Crucial/Micron), 233 = Media Wearout (Intel). Valor normalizado: 100 = novo.
     param([int]$Numero)
     try {
         $dd = Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object { $_.Index -eq $Numero } | Select-Object -First 1
@@ -2384,11 +2417,7 @@ function Get-VidaSmart {
         $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop |
             Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
         if (-not $dados -or -not $dados.VendorSpecific) { return $null }
-        $v = $dados.VendorSpecific; $atuais = @{}
-        for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) { if ($v[$k]) { $atuais[[int]$v[$k]] = [int]$v[$k + 3] } }
-        foreach ($id in 231, 177, 202, 233) {
-            if ($atuais.ContainsKey($id) -and $atuais[$id] -ge 1 -and $atuais[$id] -le 100) { return @{ Vida = $atuais[$id]; Atributo = $id } }
-        }
+        return (Get-VidaDosBytes -v ([byte[]]$dados.VendorSpecific) -Modelo "$($dd.Model)")
     } catch {}
     return $null
 }
@@ -2414,6 +2443,7 @@ function Get-SmartDisco {
                 $vs = Get-VidaSmart -Numero $Numero
                 if ($vs) { $vidaRestante = $vs.Vida; $extra += "Desgaste $(100 - $vs.Vida)% (vida restante $($vs.Vida)%, SMART $($vs.Atributo))" }
                 elseif ($r.Wear -ne $null -and ($r.Wear -gt 0 -or "$($pd.BusType)" -eq 'NVMe')) { $vidaRestante = 100 - [int]$r.Wear; $extra += "Desgaste $($r.Wear)%" }
+                else { $extra += "Desgaste: este SSD não informa" }
             }
             if ($r.ReadErrorsUncorrected) { $extra += "Erros de leitura não corrigidos $($r.ReadErrorsUncorrected)" }
             if ($r.WriteErrorsUncorrected) { $extra += "Erros de gravação não corrigidos $($r.WriteErrorsUncorrected)" }
@@ -2442,6 +2472,14 @@ function Get-SmartDisco {
                     194 = 'Temperatura'; 195 = 'ECC corrigidos'; 196 = 'Eventos de realocação'; 197 = 'Setores pendentes'; 198 = 'Setores incorrigíveis'
                     199 = 'Erros CRC (cabo SATA)'; 202 = 'Vida restante (SSD)'; 231 = 'Vida restante (SSD)'; 232 = 'Reserva disponível'; 233 = 'Desgaste da mídia'
                     241 = 'Total gravado'; 242 = 'Total lido' }
+        # Família Silicon Motion / Maxio (tem 164 a 168): nomes próprios para 160-169
+        $idsPresentes = @(); for ($k = 2; $k + 12 -le [Math]::Min($dados.VendorSpecific.Length, 362); $k += 12) { $idsPresentes += [int]$dados.VendorSpecific[$k] }
+        if ((@(164, 165, 166, 167, 168) | Where-Object { $_ -in $idsPresentes }).Count -eq 5) {
+            $nomes[160] = 'Setores incorrigíveis'; $nomes[161] = 'Blocos reserva válidos'; $nomes[163] = 'Blocos ruins de fábrica'
+            $nomes[164] = 'Total de apagamentos'; $nomes[165] = 'Máximo de apagamentos'; $nomes[166] = 'Mínimo de apagamentos'
+            $nomes[167] = 'Média de apagamentos'; $nomes[168] = 'Ciclos garantidos'; $nomes[169] = 'Vida restante (%)'
+            $nomes[177] = 'Wear leveling (não usado)'
+        }
         $criticos = @(5, 10, 184, 187, 196, 197, 198)
         $lim = @{}
         if ($limites -and $limites.VendorSpecific) {
