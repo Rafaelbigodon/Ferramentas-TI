@@ -3012,6 +3012,94 @@ public static class LinkSata {
     } catch { return $null }
 }
 
+function Test-TabelaNvmeRaid {
+    # A tabela SMART que o driver de RAID (Intel RST / VMD) monta para um NVMe tem sempre 5, 174 e 232, não tem 194
+    # e todos os "Pior" vêm zerados (num SATA de verdade o Pior nunca é 0).
+    param([byte[]]$v)
+    if (-not $v) { return $false }
+    $ids = @(); $piorZero = $true
+    for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) {
+        $id = [int]$v[$k]; if ($id -eq 0) { continue }
+        $ids += $id; if ($v[$k + 4] -ne 0) { $piorZero = $false }
+    }
+    return ($piorZero -and (5 -in $ids) -and (174 -in $ids) -and (232 -in $ids) -and -not (194 -in $ids))
+}
+
+function Get-SaudeNvme {
+    # Lê o log de saúde (página 02h) direto do SSD NVMe, como o CrystalDiskInfo: vida, temperatura na hora, horas, etc.
+    # Só funciona com o driver padrão do Windows (NVMe "direto"); atrás de RAID devolve $null.
+    param([int]$Numero)
+    try {
+        if (-not ('IdeiaInfo.NvmeLog' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace IdeiaInfo {
+    public static class NvmeLog {
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateFile(string nome, uint acesso, uint compart, IntPtr seg, uint disp, uint flags, IntPtr modelo);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle h, uint codigo, byte[] entrada, int tamEntrada, byte[] saida, int tamSaida, out int devolvido, IntPtr ov);
+        public static byte[] Saude(int disco) {
+            using (SafeFileHandle h = CreateFile("\\\\.\\PhysicalDrive" + disco, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                if (h.IsInvalid) return null;
+                const int tam = 8 + 40 + 512;
+                byte[] b = new byte[tam];
+                BitConverter.GetBytes(50).CopyTo(b, 0);   // StorageDeviceProtocolSpecificProperty
+                BitConverter.GetBytes(0).CopyTo(b, 4);    // PropertyStandardQuery
+                BitConverter.GetBytes(3).CopyTo(b, 8);    // ProtocolTypeNvme
+                BitConverter.GetBytes(2).CopyTo(b, 12);   // NVMeDataTypeLogPage
+                BitConverter.GetBytes(2).CopyTo(b, 16);   // log 02h: SMART / Health
+                BitConverter.GetBytes(40).CopyTo(b, 24);  // dados logo depois da estrutura
+                BitConverter.GetBytes(512).CopyTo(b, 28);
+                int dev;
+                if (!DeviceIoControl(h, 0x2D1400, b, tam, b, tam, out dev, IntPtr.Zero)) return null;
+                int off = BitConverter.ToInt32(b, 8 + 16), len = BitConverter.ToInt32(b, 8 + 20);
+                if (off < 40 || len < 512 || 8 + off + 512 > tam) return null;
+                byte[] r = new byte[512];
+                Array.Copy(b, 8 + off, r, 0, 512);
+                return r;
+            }
+        }
+    }
+}
+'@
+        }
+        $h = [IdeiaInfo.NvmeLog]::Saude($Numero)
+        if (-not $h) { return $null }
+        $n = { param($o) [double][BitConverter]::ToUInt64($h, $o) }
+        $kelvin = [int]$h[1] + 256 * [int]$h[2]
+        if ($kelvin -eq 0 -and $h[3] -eq 0 -and $h[5] -eq 0 -and (& $n 128) -eq 0) { return $null }   # veio tudo zerado: não confia
+        return @{
+            Alerta = [int]$h[0]; Temp = $(if ($kelvin -gt 273 -and $kelvin -lt 400) { $kelvin - 273 } else { $null })
+            Reserva = [int]$h[3]; ReservaLimite = [int]$h[4]; Usado = [int]$h[5]
+            LidoUnid = (& $n 32); GravadoUnid = (& $n 48); Ciclos = (& $n 112); Horas = (& $n 128)
+            Inesperados = (& $n 144); ErrosMidia = (& $n 160); ErrosLog = (& $n 176)
+        }
+    } catch { return $null }
+}
+
+function Get-TempAoVivo {
+    # Temperatura lida na hora (o contador do Windows guarda um valor antigo e pode ficar minutos atrasado).
+    param([int]$Numero, [string]$Bus, [string]$Pnp)
+    if ($Bus -eq 'NVMe') { $nv = Get-SaudeNvme -Numero $Numero; if ($nv -and $nv.Temp) { return $nv.Temp } }
+    if (-not $Pnp) { return $null }
+    try {
+        $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop |
+            Where-Object { "$($_.InstanceName)".StartsWith($Pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+        if (-not $dados -or -not $dados.VendorSpecific) { return $null }
+        $v = $dados.VendorSpecific; $achou = @{}
+        for ($k = 2; $k + 12 -le [Math]::Min($v.Length, 362); $k += 12) {
+            $id = [int]$v[$k]; $t = [int]$v[$k + 5]
+            if ($id -in 194, 190 -and $t -gt 0 -and $t -lt 120) { $achou[$id] = $t }
+        }
+        if ($achou.ContainsKey(194)) { return $achou[194] }
+        if ($achou.ContainsKey(190)) { return $achou[190] }
+    } catch {}
+    return $null
+}
+
 function Get-VidaDosBytes {
     # Calcula a vida restante do SSD a partir da tabela SMART crua (VendorSpecific), conforme a família da controladora.
     # Cada fabricante grava a vida de um jeito; as regras abaixo seguem as do CrystalDiskInfo.
@@ -3027,6 +3115,12 @@ function Get-VidaDosBytes {
     $ok = { param($x) $x -ge 1 -and $x -le 100 }
     $principal = $null; $outras = @()
 
+    if (Test-TabelaNvmeRaid $v) {
+        # 0) NVMe atrás de RAID (Intel RST / VMD): o driver traduz o log do NVMe para uma tabela "estilo SATA".
+        #    O atributo 5 vem com Atual = 100 - "Percentage Used" do NVMe (ex.: 5% usado -> 95), que é a vida do CrystalDiskInfo.
+        if ($norm[5] -ge 0 -and $norm[5] -le 100) { return @{ Vida = [int]$norm[5]; Atributo = '5 (NVMe em RAID)'; Aviso = '' } }
+        return $null
+    }
     if ((@(164, 165, 166, 167, 168) | Where-Object { $raw.ContainsKey($_) }).Count -eq 5) {
         # 1) Silicon Motion / Maxio e SSDs genéricos (MACROVIP, etc.): 167 = média de ciclos feitos, 168 = ciclos garantidos,
         #    169 = vida restante (%). Nesses o 177 fica travado em 100 e não serve. Vale o mais pessimista.
@@ -3080,13 +3174,16 @@ function Get-VidaSmart {
     param([int]$Numero)
     try {
         $dd = Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object { $_.Index -eq $Numero } | Select-Object -First 1
-        if (-not $dd -or -not $dd.PNPDeviceID) { return $null }
-        $pnp = "$($dd.PNPDeviceID)"
-        $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop |
-            Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
-        if (-not $dados -or -not $dados.VendorSpecific) { return $null }
-        return (Get-VidaDosBytes -v ([byte[]]$dados.VendorSpecific) -Modelo "$($dd.Model)")
+        if ($dd -and $dd.PNPDeviceID) {
+            $pnp = "$($dd.PNPDeviceID)"
+            $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction SilentlyContinue |
+                Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+            if ($dados -and $dados.VendorSpecific) { return (Get-VidaDosBytes -v ([byte[]]$dados.VendorSpecific) -Modelo "$($dd.Model)") }
+        }
     } catch {}
+    # NVMe direto (sem tabela SMART no Windows): lê o log de saúde do próprio SSD
+    $nv = Get-SaudeNvme -Numero $Numero
+    if ($nv -and $nv.Usado -le 255) { return @{ Vida = [int][Math]::Max(0, 100 - $nv.Usado); Atributo = 'NVMe (Percentage Used)'; Aviso = '' } }
     return $null
 }
 
@@ -3130,9 +3227,44 @@ function Get-SmartDisco {
         L
     }
 
+    # NVMe direto: o Windows não monta tabela SMART, então lê o log de saúde do próprio SSD (igual ao CrystalDiskInfo)
+    $nv = $null
+    if ($info.Bus -eq 'NVMe') { $nv = Get-SaudeNvme -Numero $Numero }
+    if ($nv) {
+        if ($status -eq 'SEM DADOS') { $status = 'BOM' }
+        $info.Vida = [int][Math]::Max(0, 100 - $nv.Usado); $info.VidaFonte = 'NVMe (Percentage Used)'
+        if ($nv.Temp) { $info.Temp = $nv.Temp }
+        $info.Horas = [long]$nv.Horas; $info.VezesLigado = [long]$nv.Ciclos
+        $tb = { param($u) '{0:N0} GB' -f ($u * 512000 / 1e9) }
+        L ("NVMe: vida restante {0}%  |  reserva {1}% (mínimo {2}%)  |  lido {3}  |  gravado {4}  |  desligamentos inesperados {5:N0}  |  erros de mídia {6:N0}" -f $info.Vida, $nv.Reserva, $nv.ReservaLimite, (& $tb $nv.LidoUnid), (& $tb $nv.GravadoUnid), $nv.Inesperados, $nv.ErrosMidia)
+        $linhas = @(
+            @{ Id = 1; Nome = 'Alerta crítico'; Atual = ''; Limite = ''; Bruto = $nv.Alerta; Critico = $true; Situacao = $(if ($nv.Alerta -band 0x1D) { 'RUIM' } elseif ($nv.Alerta) { 'ATENÇÃO' } else { '' }) }
+            @{ Id = 2; Nome = 'Temperatura (°C)'; Atual = ''; Limite = ''; Bruto = $(if ($nv.Temp) { $nv.Temp } else { 0 }); Critico = $false; Situacao = '' }
+            @{ Id = 3; Nome = 'Reserva disponível (%)'; Atual = $nv.Reserva; Limite = $nv.ReservaLimite; Bruto = $nv.Reserva; Critico = $true; Situacao = $(if ($nv.ReservaLimite -gt 0 -and $nv.Reserva -lt $nv.ReservaLimite) { 'RUIM' } else { '' }) }
+            @{ Id = 5; Nome = 'Vida usada (%)'; Atual = $info.Vida; Limite = ''; Bruto = $nv.Usado; Critico = $true; Situacao = '' }
+            @{ Id = 6; Nome = 'Total lido (x 512 KB)'; Atual = ''; Limite = ''; Bruto = $nv.LidoUnid; Critico = $false; Situacao = '' }
+            @{ Id = 7; Nome = 'Total gravado (x 512 KB)'; Atual = ''; Limite = ''; Bruto = $nv.GravadoUnid; Critico = $false; Situacao = '' }
+            @{ Id = 11; Nome = 'Vezes ligado'; Atual = ''; Limite = ''; Bruto = $nv.Ciclos; Critico = $false; Situacao = '' }
+            @{ Id = 12; Nome = 'Horas ligado'; Atual = ''; Limite = ''; Bruto = $nv.Horas; Critico = $false; Situacao = '' }
+            @{ Id = 13; Nome = 'Desligamentos inesperados'; Atual = ''; Limite = ''; Bruto = $nv.Inesperados; Critico = $false; Situacao = '' }
+            @{ Id = 14; Nome = 'Erros de mídia'; Atual = ''; Limite = ''; Bruto = $nv.ErrosMidia; Critico = $true; Situacao = $(if ($nv.ErrosMidia -gt 0) { 'ATENÇÃO' } else { '' }) }
+            @{ Id = 15; Nome = 'Registros de erro'; Atual = ''; Limite = ''; Bruto = $nv.ErrosLog; Critico = $false; Situacao = '' }
+        )
+        foreach ($l in $linhas) { $l.Pior = ''; [void]$atribs.Add($l) }
+        if ($nv.Alerta -band 0x01) { $status = 'RUIM'; $motivos += 'reserva de blocos abaixo do mínimo' }
+        if ($nv.Alerta -band 0x04) { $status = 'RUIM'; $motivos += 'o SSD avisa que a confiabilidade caiu' }
+        if ($nv.Alerta -band 0x08) { $status = 'RUIM'; $motivos += 'o SSD entrou em modo somente leitura' }
+        if ($nv.Alerta -band 0x02) { if ($status -ne 'RUIM') { $status = 'ATENÇÃO' }; $motivos += 'o SSD avisa temperatura alta' }
+        if ($nv.ErrosMidia -gt 0) { if ($status -ne 'RUIM') { $status = 'ATENÇÃO' }; $motivos += "$($nv.ErrosMidia) erros de mídia" }
+        if ($info.Vida -le 10) { $motivos += "SSD com só $($info.Vida)% de vida restante (troque logo)"; $status = 'RUIM' }
+        elseif ($info.Vida -le 30) { $motivos += "SSD com $($info.Vida)% de vida restante"; if ($status -eq 'BOM') { $status = 'ATENÇÃO' } }
+        return @{ Texto = $sb.ToString(); Status = $status; Motivos = @($motivos | Select-Object -Unique); Info = $info; Atributos = $atribs }
+    }
+
     $dados = $null; $limites = $null
     $dd = Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Where-Object { $_.Index -eq $Numero } | Select-Object -First 1
     if ($dd -and $dd.PNPDeviceID) {
+        $info.Pnp = "$($dd.PNPDeviceID)"
         $pnp = "$($dd.PNPDeviceID)"
         $dados = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction SilentlyContinue |
             Where-Object { "$($_.InstanceName)".StartsWith($pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
@@ -3155,6 +3287,14 @@ function Get-SmartDisco {
             $nomes[167] = 'Média de apagamentos'; $nomes[168] = 'Ciclos garantidos'; $nomes[169] = 'Vida restante (%)'
             $nomes[177] = 'Wear leveling (não usado)'
         }
+        # NVMe atrás de RAID (Intel RST/VMD): tabela traduzida pelo driver, o 5 é a vida (100 - % usado), não setores
+        $nvmeRaid = Test-TabelaNvmeRaid ([byte[]]$dados.VendorSpecific)
+        $nomes[174] = 'Desligamentos inesperados'
+        if ($nvmeRaid) {
+            $nomes[5] = 'Vida restante NVMe (%)'; $nomes[190] = 'Temperatura'
+            L "NVMe atrás de RAID: tabela montada pelo driver da controladora (o atributo 5 é a vida restante)."
+        }
+        $tempSmart = 0
         $criticos = @(5, 10, 184, 187, 196, 197, 198)
         $lim = @{}
         if ($limites -and $limites.VendorSpecific) {
@@ -3177,17 +3317,20 @@ function Get-SmartDisco {
             L ("{0} {1,3}  {2,-26} {3,5} {4,5} {5,6}  {6}" -f $marca, $id, $nome, $atual, $pior, $limite, $raw)
             if ($limite -ne '' -and [int]$limite -gt 0 -and $atual -le [int]$limite) { $status = 'RUIM'; $motivos += "$nome abaixo do limite do fabricante" }
             if ($id -in 197, 198 -and $raw -gt 0) { $status = 'RUIM'; $motivos += "$raw $($nome.ToLower())" }
-            elseif ($id -in 5, 196, 187, 10, 184 -and $raw -gt 0) { if ($status -ne 'RUIM') { $status = 'ATENÇÃO' }; $motivos += "$raw $($nome.ToLower())" }
+            elseif ($id -in 5, 196, 187, 10, 184 -and $raw -gt 0 -and -not ($nvmeRaid -and $id -eq 5)) { if ($status -ne 'RUIM') { $status = 'ATENÇÃO' }; $motivos += "$raw $($nome.ToLower())" }
             if ($id -eq 199 -and $raw -gt 0) { $motivos += "$raw erros CRC (troque o cabo SATA)" }
             # situação desta linha para a tabela colorida
             $sit = ''
             if (($limite -ne '' -and [int]$limite -gt 0 -and $atual -le [int]$limite) -or ($id -in 197, 198 -and $raw -gt 0)) { $sit = 'RUIM' }
-            elseif (($id -in 5, 196, 187, 10, 184 -and $raw -gt 0) -or ($id -eq 199 -and $raw -gt 0)) { $sit = 'ATENÇÃO' }
+            elseif (($id -in 5, 196, 187, 10, 184 -and $raw -gt 0 -and -not ($nvmeRaid -and $id -eq 5)) -or ($id -eq 199 -and $raw -gt 0)) { $sit = 'ATENÇÃO' }
             [void]$atribs.Add(@{ Id = $id; Nome = $nome; Atual = $atual; Pior = $pior; Limite = $limite; Bruto = $raw; Critico = ($id -in $criticos); Situacao = $sit })
             if ($id -eq 12) { $info.VezesLigado = $raw }
             if ($id -eq 9 -and $info.Horas -eq $null) { $info.Horas = $raw }
-            if ($id -eq 194 -and $info.Temp -eq $null -and $raw -gt 0 -and $raw -lt 120) { $info.Temp = [int]$raw }
+            # temperatura do SMART é lida na hora: vale mais que a do contador do Windows (que fica atrasada)
+            if ($id -eq 194 -and $raw -gt 0 -and $raw -lt 120) { $info.Temp = [int]$raw; $tempSmart = 194 }
+            if ($id -eq 190 -and $tempSmart -ne 194 -and $raw -gt 0 -and $raw -lt 120) { $info.Temp = [int]$raw; $tempSmart = 190 }
         }
+        if ($tempSmart) { L ("Temperatura agora (SMART {0}): {1} °C" -f $tempSmart, $info.Temp) }
     } else {
         L "SMART detalhado não disponível para este disco (comum em NVMe e em HD por USB)."
         L "A saúde acima vem do próprio Windows."
@@ -3342,6 +3485,23 @@ function Show-TesteDisco {
         for ($i = 0; $i -lt $celulas; $i++) { & $pintarCelula $i $c.Linha }
         $pic.Invalidate()
     }
+    $mostrarTemp = {
+        param($t)
+        if ($t -ne $null) {
+            $valoresInfo[1].Text = "$t °C"
+            $valoresInfo[1].ForeColor = if ($t -gt 60) { $c.Vermelho } elseif ($t -gt 50) { $c.Ambar } else { $c.Texto }
+        } else { $valoresInfo[1].Text = "—"; $valoresInfo[1].ForeColor = $c.Apagado }
+    }
+    # Temperatura ao vivo: relê a cada 3 segundos (SMART ou log do NVMe), sem esperar o contador do Windows
+    $timerTemp = New-Object System.Windows.Forms.Timer
+    $timerTemp.Interval = 3000
+    $timerTemp.Add_Tick({
+        try {
+            $sm = $estado.Smart; if (-not $sm -or $cmb.SelectedIndex -lt 0) { return }
+            $t = Get-TempAoVivo -Numero $discos[$cmb.SelectedIndex].Number -Bus $sm.Info.Bus -Pnp $sm.Info.Pnp
+            if ($t -ne $null) { $sm.Info.Temp = $t; & $mostrarTemp $t; $ToolTip.SetToolTip($valoresInfo[1], "Atualiza sozinha a cada 3 segundos") }
+        } catch {}
+    })
     $mostrarSmart = {
         $d = $discos[$cmb.SelectedIndex]
         $w.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
@@ -3367,10 +3527,7 @@ function Show-TesteDisco {
             $valoresInfo[0].ForeColor = $cv; $barraVida.Visible = $true; $barraVida.Valor = $inf.Vida; $barraVida.Cor = $cv; $barraVida.Cor2 = $cv
             $ToolTip.SetToolTip($valoresInfo[0], "Desgaste $(100 - $inf.Vida)% ($($inf.VidaFonte))")
         } else { $valoresInfo[0].Text = "não informa"; $valoresInfo[0].ForeColor = $c.Apagado; $barraVida.Visible = $false }
-        if ($inf.Temp -ne $null) {
-            $valoresInfo[1].Text = "$($inf.Temp) °C"
-            $valoresInfo[1].ForeColor = if ($inf.Temp -gt 60) { $c.Vermelho } elseif ($inf.Temp -gt 50) { $c.Ambar } else { $c.Texto }
-        } else { $valoresInfo[1].Text = "—"; $valoresInfo[1].ForeColor = $c.Apagado }
+        & $mostrarTemp $inf.Temp
         if ($inf.Horas -ne $null) { $valoresInfo[2].Text = ("{0:N0} h" -f $inf.Horas); $valoresInfo[2].ForeColor = $c.Texto; $ToolTip.SetToolTip($valoresInfo[2], ("cerca de {0:N0} dias ligado" -f ($inf.Horas / 24))) }
         else { $valoresInfo[2].Text = "—"; $valoresInfo[2].ForeColor = $c.Apagado }
         if ($inf.VezesLigado -ne $null) { $valoresInfo[3].Text = ("{0:N0}" -f $inf.VezesLigado); $valoresInfo[3].ForeColor = $c.Texto } else { $valoresInfo[3].Text = "—"; $valoresInfo[3].ForeColor = $c.Apagado }
@@ -3563,8 +3720,9 @@ public static class LeitorDisco {
     $sistema = 0; for ($k = 0; $k -lt $discos.Count; $k++) { if ($discos[$k].IsSystem -or $discos[$k].IsBoot) { $sistema = $k; break } }
     $cmb.SelectedIndex = $sistema   # dispara o SMART e limpa a grade
     Add-Log "Teste de disco aberto."
+    $timerTemp.Start()
     [void]$w.ShowDialog((Get-JanelaDona))
-    $timer.Dispose(); $g.Dispose(); $bmp.Dispose(); $fonteChip.Dispose(); $fonteValor.Dispose(); $w.Dispose()
+    $timerTemp.Stop(); $timerTemp.Dispose(); $timer.Dispose(); $g.Dispose(); $bmp.Dispose(); $fonteChip.Dispose(); $fonteValor.Dispose(); $w.Dispose()
 }
 
 # #############################################################################
