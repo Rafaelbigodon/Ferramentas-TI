@@ -2279,8 +2279,8 @@ function New-Cartao {
 # # O repositório é público: aqui fica só a "impressão" da senha (PBKDF2, 200 mil voltas), nunca a senha.
 # # Com SAL e HASH vazios, a ferramenta abre sem pedir senha.
 # #############################################################################
-$script:senhaSal = ''
-$script:senhaHash = ''
+$script:senhaSal = 'fgf0KMU4hczKquR782mp1w=='
+$script:senhaHash = '4E6PgI8udvM5YURlWWEr89A8gBa3GyLg4J8OwknDSaM='
 
 function Test-SenhaAbertura {
     if (-not $script:senhaHash -or -not $script:senhaSal) { return $true }
