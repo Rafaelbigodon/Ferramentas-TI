@@ -1338,6 +1338,214 @@ function Start-ResetWindowsUpdate {
 }
 
 # #############################################################################
+# # V114: BLOQUEAR / DESBLOQUEAR ATUALIZAÇÕES DO WINDOWS (10 e 11)
+# # 1) políticas (desliga a automática e aponta o Windows Update para um servidor inexistente)
+# # 2) serviços desativados e parados  3) proteção: "Acesso negado" ao iniciar/alterar os serviços e as chaves deles
+# # 4) tarefas agendadas do Windows Update desativadas. O Desbloquear volta tudo como estava antes (fica um backup).
+# # Roda como SYSTEM (tarefa agendada temporária): o serviço de reparo (Medic) e as tarefas recusam até administrador.
+# #############################################################################
+$script:scriptBloqueioWU = @'
+param([string]$Acao, [string]$Log)
+function S([string]$t) { Add-Content -LiteralPath $Log -Value $t -Encoding UTF8 }
+$base = 'HKLM:\SOFTWARE\IdeiaInformatica\BloqueioWU'
+$servicos = @('wuauserv', 'UsoSvc', 'WaaSMedicSvc', 'dosvc', 'uhssvc')
+$padrao = @{ wuauserv = @(3, 0); UsoSvc = @(2, 1); WaaSMedicSvc = @(3, 0); dosvc = @(2, 1); uhssvc = @(2, 1) }   # Start, DelayedAutostart
+$pastasTarefas = @('\Microsoft\Windows\WindowsUpdate\', '\Microsoft\Windows\UpdateOrchestrator\', '\Microsoft\Windows\WaaSMedic\')
+$pol = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+$politicas = @(
+    @{ C = $pol; N = 'WUServer'; V = 'http://127.0.0.1:1'; T = 'String' }
+    @{ C = $pol; N = 'WUStatusServer'; V = 'http://127.0.0.1:1'; T = 'String' }
+    @{ C = $pol; N = 'UpdateServiceUrlAlternate'; V = 'http://127.0.0.1:1'; T = 'String' }
+    @{ C = $pol; N = 'DoNotConnectToWindowsUpdateInternetLocations'; V = 1; T = 'DWord' }
+    @{ C = $pol; N = 'DisableWindowsUpdateAccess'; V = 1; T = 'DWord' }
+    @{ C = "$pol\AU"; N = 'NoAutoUpdate'; V = 1; T = 'DWord' }
+    @{ C = "$pol\AU"; N = 'UseWUServer'; V = 1; T = 'DWord' }
+)
+$todos = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0')
+$negarSddl = '(D;;RPWPDTDC;;;WD)'   # Todos: negado iniciar, parar, pausar e alterar configuração
+$direitosNegados = [System.Security.AccessControl.RegistryRights]'SetValue, CreateSubKey'
+function Abrir-Chave($s, $direitos) {
+    [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Services\$s", [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $direitos)
+}
+function Tirar-Protecao($s) {
+    try {
+        $k = Abrir-Chave $s ([System.Security.AccessControl.RegistryRights]'ChangePermissions, ReadPermissions')
+        if ($k) {
+            $acl = $k.GetAccessControl()
+            foreach ($r in @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))) {
+                if ($r.AccessControlType -eq 'Deny' -and $r.IdentityReference -eq $todos) { [void]$acl.RemoveAccessRuleSpecific($r) }
+            }
+            $k.SetAccessControl($acl); $k.Close()
+        }
+    } catch { S "AVISO|$s`: não deu para tirar a proteção do registro ($($_.Exception.Message))" }
+    $sd = "$(sc.exe sdshow $s)".Trim()
+    if ($sd.Contains($negarSddl)) { [void](sc.exe sdset $s $sd.Replace($negarSddl, '')) }
+}
+$existe = { param($s) Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$s" }
+
+if ($Acao -eq 'bloquear') {
+    # 1) backup do estado original (só na primeira vez: bloquear de novo não pode gravar o bloqueado como original)
+    if (-not (Test-Path $base) -or (Get-ItemProperty $base -ErrorAction SilentlyContinue).Bloqueado -ne 1) {
+        New-Item -Path $base -Force | Out-Null
+        foreach ($s in $servicos) {
+            if (-not (& $existe $s)) { continue }
+            $p = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$s"
+            Set-ItemProperty $base -Name "$s.Start" -Value "$($p.Start)"
+            Set-ItemProperty $base -Name "$s.Atrasado" -Value "$([int]$p.DelayedAutostart)"
+            Set-ItemProperty $base -Name "$s.Sddl" -Value ("$(sc.exe sdshow $s)".Trim())
+        }
+        foreach ($p in $politicas) {
+            $v = (Get-ItemProperty $p.C -Name $p.N -ErrorAction SilentlyContinue).($p.N)
+            Set-ItemProperty $base -Name "pol.$($p.N)" -Value $(if ($v -ne $null) { "$v" } else { '<ausente>' })
+        }
+        $ativas = @()
+        foreach ($pt in $pastasTarefas) { $ativas += @(Get-ScheduledTask -TaskPath $pt -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' } | ForEach-Object { $_.TaskPath + $_.TaskName }) }
+        Set-ItemProperty $base -Name 'TarefasAtivas' -Value ($ativas -join '|')
+        S "Backup do estado original salvo."
+    }
+    # 2) políticas
+    foreach ($p in $politicas) {
+        if (-not (Test-Path $p.C)) { New-Item -Path $p.C -Force | Out-Null }
+        New-ItemProperty -Path $p.C -Name $p.N -Value $p.V -PropertyType $p.T -Force | Out-Null
+    }
+    S "OK|Políticas aplicadas (automática desligada e servidor de atualização bloqueado)."
+    # 3) serviços: tira proteção antiga (se houver), para e desativa
+    foreach ($s in $servicos) {
+        if (-not (& $existe $s)) { continue }
+        Tirar-Protecao $s
+        Stop-Service -Name $s -Force -ErrorAction SilentlyContinue
+        try { Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$s" -Name Start -Value 4 -ErrorAction Stop; S "OK|Serviço $s desativado." }
+        catch { S "ERRO|Serviço $s`: não deu para desativar ($($_.Exception.Message))" }
+    }
+    # 4) tarefas agendadas
+    $nt = 0; $nf = 0
+    foreach ($pt in $pastasTarefas) {
+        foreach ($t in @(Get-ScheduledTask -TaskPath $pt -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })) {
+            try { Disable-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -ErrorAction Stop | Out-Null; $nt++ } catch { $nf++ }
+        }
+    }
+    S $(if ($nf) { "AVISO|Tarefas agendadas: $nt desativadas, $nf recusaram." } else { "OK|Tarefas agendadas: $nt desativadas." })
+    # 5) proteção: "Acesso negado" para iniciar/alterar o serviço e para mexer na chave dele no regedit
+    foreach ($s in $servicos) {
+        if (-not (& $existe $s)) { continue }
+        $sd = "$(sc.exe sdshow $s)".Trim()
+        if ($sd -and -not $sd.Contains($negarSddl)) {
+            $novo = [regex]::Replace($sd, '(D:(?:P|AI|AR)*)', "`$1$negarSddl", 1)
+            [void](sc.exe sdset $s $novo)
+        }
+        try {
+            $k = Abrir-Chave $s ([System.Security.AccessControl.RegistryRights]'ChangePermissions, ReadPermissions')
+            $acl = $k.GetAccessControl()
+            $regra = New-Object System.Security.AccessControl.RegistryAccessRule($todos, $direitosNegados, 'ContainerInherit', 'None', 'Deny')
+            $acl.AddAccessRule($regra); $k.SetAccessControl($acl); $k.Close()
+            S "OK|Serviço $s protegido (acesso negado para iniciar ou alterar)."
+        } catch { S "AVISO|$s`: desativado, mas não deu para proteger o registro ($($_.Exception.Message))" }
+    }
+    Set-ItemProperty $base -Name 'Bloqueado' -Value 1 -Type DWord
+    S "OK|ATUALIZAÇÕES BLOQUEADAS. Reinicie o PC para garantir."
+}
+elseif ($Acao -eq 'desbloquear') {
+    $bk = Get-ItemProperty $base -ErrorAction SilentlyContinue
+    foreach ($s in $servicos) {
+        if (-not (& $existe $s)) { continue }
+        Tirar-Protecao $s
+        $sddl = if ($bk) { $bk."$s.Sddl" } else { $null }
+        if ($sddl -and -not $sddl.Contains($negarSddl)) { [void](sc.exe sdset $s $sddl) }
+        $st = if ($bk -and $bk."$s.Start" -ne $null) { [int]$bk."$s.Start" } else { $padrao[$s][0] }
+        $at = if ($bk -and $bk."$s.Atrasado" -ne $null) { [int]$bk."$s.Atrasado" } else { $padrao[$s][1] }
+        try {
+            Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$s" -Name Start -Value $st -ErrorAction Stop
+            if ($st -eq 2) { Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$s" -Name DelayedAutostart -Value $at -Type DWord }
+            S "OK|Serviço $s liberado."
+        } catch { S "ERRO|Serviço $s`: não deu para liberar ($($_.Exception.Message))" }
+    }
+    foreach ($p in $politicas) {
+        $orig = if ($bk) { $bk."pol.$($p.N)" } else { '<ausente>' }
+        if ($orig -eq $null -or $orig -eq '<ausente>') { Remove-ItemProperty -Path $p.C -Name $p.N -ErrorAction SilentlyContinue }
+        else { New-ItemProperty -Path $p.C -Name $p.N -Value $(if ($p.T -eq 'DWord') { [int]$orig } else { $orig }) -PropertyType $p.T -Force | Out-Null }
+    }
+    S "OK|Políticas removidas (voltaram como estavam)."
+    $lista = if ($bk -and $bk.TarefasAtivas) { @($bk.TarefasAtivas -split '\|') } else { @() }
+    if (-not $lista.Count) { foreach ($pt in $pastasTarefas) { $lista += @(Get-ScheduledTask -TaskPath $pt -ErrorAction SilentlyContinue | ForEach-Object { $_.TaskPath + $_.TaskName }) } }
+    $nt = 0
+    foreach ($t in $lista) {
+        $i = $t.LastIndexOf('\'); if ($i -lt 0) { continue }
+        try { Enable-ScheduledTask -TaskPath $t.Substring(0, $i + 1) -TaskName $t.Substring($i + 1) -ErrorAction Stop | Out-Null; $nt++ } catch {}
+    }
+    S "OK|Tarefas agendadas: $nt reativadas."
+    Start-Service -Name UsoSvc -ErrorAction SilentlyContinue
+    Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
+    S "OK|ATUALIZAÇÕES LIBERADAS. Reinicie o PC e rode o Windows Update."
+}
+S 'FIM'
+'@
+
+function Get-StatusBloqueioWU {
+    # Leitura rápida (não precisa de SYSTEM): quantos serviços estão desativados/protegidos e se as políticas estão lá
+    $linhas = @(); $desat = 0; $prot = 0; $total = 0
+    foreach ($s in 'wuauserv', 'UsoSvc', 'WaaSMedicSvc', 'dosvc', 'uhssvc') {
+        $chave = "HKLM:\SYSTEM\CurrentControlSet\Services\$s"
+        if (-not (Test-Path $chave)) { continue }
+        $total++
+        $st = (Get-ItemProperty $chave -ErrorAction SilentlyContinue).Start
+        $p = "$(sc.exe sdshow $s)".Contains('(D;;RPWPDTDC;;;WD)')
+        if ($st -eq 4) { $desat++ }; if ($p) { $prot++ }
+        $linhas += ("  {0,-13} {1}{2}" -f $s, $(switch ($st) { 2 { 'automático' } 3 { 'manual' } 4 { 'DESATIVADO' } default { "tipo $st" } }), $(if ($p) { ' + protegido' } else { '' }))
+    }
+    $pol = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue).NoAutoUpdate -eq 1
+    # o uhssvc já vem desativado em muitos PCs: conta só o wuauserv, a proteção e a política
+    $wuDesat = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\wuauserv' -ErrorAction SilentlyContinue).Start -eq 4
+    $bloqueado = ($desat -eq $total -and $prot -eq $total -and $total -gt 0)
+    $parcial = -not $bloqueado -and ($wuDesat -or $prot -gt 0 -or $pol)
+    return @{ Bloqueado = $bloqueado; Texto = ($(if ($bloqueado) { 'Situação atual: BLOQUEADO' } elseif ($parcial) { 'Situação atual: bloqueio PARCIAL' } else { 'Situação atual: atualizações LIBERADAS' }) + "`n" + ($linhas -join "`n")) }
+}
+
+function Start-BloqueioAtualizacoes {
+    param([ValidateSet('bloquear', 'desbloquear')][string]$Acao)
+    $st = Get-StatusBloqueioWU
+    if ($Acao -eq 'bloquear') {
+        $txt = "$($st.Texto)`n`nVai BLOQUEAR as atualizações do Windows de vez:`n- desativa e protege os serviços (até o administrador recebe 'Acesso negado')`n- políticas e tarefas agendadas do Windows Update`n`nAtenção: o PC deixa de receber correções de segurança. Para voltar, use 'Desbloquear Atualizações'.`n`nContinuar?"
+    } else {
+        $txt = "$($st.Texto)`n`nVai LIBERAR as atualizações e devolver serviços, políticas e tarefas como estavam antes do bloqueio.`n`nContinuar?"
+    }
+    if (-not (Confirm-Acao $txt $(if ($Acao -eq 'bloquear') { 'Bloquear Atualizações' } else { 'Desbloquear Atualizações' }))) { return }
+    $nome = if ($Acao -eq 'bloquear') { 'Bloqueio das atualizações' } else { 'Desbloqueio das atualizações' }
+    Start-TarefaFundo -Nome $nome -Argumentos @($Acao, $script:scriptBloqueioWU) -Script {
+        param($Acao, $Codigo)
+        # pasta só de SYSTEM e Administradores (ninguém troca o script antes de ele rodar como SYSTEM)
+        $dir = Join-Path $env:ProgramData 'IdeiaInformatica\wu'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        [void](icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F')
+        $arq = Join-Path $dir 'acao.ps1'; $log = Join-Path $dir 'acao.log'
+        [IO.File]::WriteAllText($arq, $Codigo, (New-Object System.Text.UTF8Encoding($true)))
+        if (Test-Path $log) { Remove-Item $log -Force }
+        $nomeTarefa = 'IdeiaInformatica_BloqueioWU'
+        try {
+            $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$arq`" -Acao $Acao -Log `"$log`""
+            $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $c = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+            Register-ScheduledTask -TaskName $nomeTarefa -Action $a -Principal $p -Settings $c -Force -ErrorAction Stop | Out-Null
+            Start-ScheduledTask -TaskName $nomeTarefa -ErrorAction Stop
+        } catch { "ERRO|Não deu para rodar como SYSTEM: $($_.Exception.Message)"; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; return }
+        $lidas = 0; $fim = $false
+        for ($i = 0; $i -lt 300 -and -not $fim; $i++) {
+            Start-Sleep -Milliseconds 500
+            $linhas = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue)
+            for (; $lidas -lt $linhas.Count; $lidas++) { if ($linhas[$lidas] -eq 'FIM') { $fim = $true } else { $linhas[$lidas] } }
+            if (-not $fim -and $i -gt 10 -and (Get-ScheduledTask -TaskName $nomeTarefa -ErrorAction SilentlyContinue).State -ne 'Running') {
+                $linhas = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue)
+                for (; $lidas -lt $linhas.Count; $lidas++) { if ($linhas[$lidas] -ne 'FIM') { $linhas[$lidas] } }
+                if (-not ($linhas -contains 'FIM')) { "ERRO|A tarefa parou antes de terminar. Rode de novo." }
+                $fim = $true
+            }
+        }
+        if (-not $fim) { "ERRO|Passou do tempo (2,5 min) esperando a tarefa terminar." }
+        Unregister-ScheduledTask -TaskName $nomeTarefa -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# #############################################################################
 # # (NOVO V111) ACAO: Backup de drivers
 # #############################################################################
 function Start-BackupDrivers {
@@ -2066,6 +2274,48 @@ function New-Cartao {
     return $k
 }
 
+# #############################################################################
+# # V114: SENHA PARA ABRIR A FERRAMENTA
+# # O repositório é público: aqui fica só a "impressão" da senha (PBKDF2, 200 mil voltas), nunca a senha.
+# # Com SAL e HASH vazios, a ferramenta abre sem pedir senha.
+# #############################################################################
+$script:senhaSal = ''
+$script:senhaHash = ''
+
+function Test-SenhaAbertura {
+    if (-not $script:senhaHash -or -not $script:senhaSal) { return $true }
+    $c = Get-CoresTema
+    $j = New-JanelaAuxiliar -Titulo 'Acesso restrito' -Largura 380 -Altura 176
+    $j.StartPosition = 'CenterScreen'; $j.TopMost = $true; $j.ShowInTaskbar = $true
+    $l = New-RotuloNeon -Texto 'Digite a senha para abrir as ferramentas' -X 22 -Y 18 -Largura 336 -Altura 22 -Tamanho 10
+    $t = New-Object System.Windows.Forms.TextBox
+    $t.Location = New-Object System.Drawing.Point(22, 48); $t.Size = New-Object System.Drawing.Size(336, 28)
+    $t.UseSystemPasswordChar = $true; $t.BorderStyle = 'FixedSingle'
+    $t.BackColor = $c.Painel; $t.ForeColor = $c.Texto
+    $t.Font = New-Object System.Drawing.Font($defaultFontFamily, 12)
+    $aviso = New-RotuloNeon -Texto '' -X 22 -Y 84 -Largura 336 -Altura 20 -Tamanho 9 -Cor $c.Vermelho
+    $btnSair = New-BotaoJanela -Texto 'Sair' -X 120 -Y 116 -Largura 110 -Altura 36 -Fantasma
+    $btnEntrar = New-BotaoJanela -Texto 'Entrar' -X 238 -Y 116 -Largura 120 -Altura 36 -Destaque
+    $j.Controls.AddRange(@($l, $t, $aviso, $btnSair, $btnEntrar))
+    $estado = @{ Tentativas = 0; Liberado = $false }
+    $btnEntrar.Add_Click({
+        $sal = [Convert]::FromBase64String($script:senhaSal)
+        $k = New-Object System.Security.Cryptography.Rfc2898DeriveBytes($t.Text, $sal, 200000)
+        $h = [Convert]::ToBase64String($k.GetBytes(32)); $k.Dispose()
+        if ($h -eq $script:senhaHash) { $estado.Liberado = $true; $j.Close(); return }
+        $estado.Tentativas++
+        $t.Clear(); $t.Focus()
+        if ($estado.Tentativas -ge 3) { $j.Close(); return }
+        $aviso.Text = "Senha errada. Restam $(3 - $estado.Tentativas) tentativa(s)."
+    })
+    $btnSair.Add_Click({ $j.Close() })
+    $j.AcceptButton = $btnEntrar
+    $j.Add_Shown({ $j.Activate(); $t.Focus() })
+    [void]$j.ShowDialog()
+    $j.Dispose()
+    return $estado.Liberado
+}
+
 function New-RotuloNeon {
     # Texto simples dentro de janelas/cartões. -Mono = fonte de código; -Apagado = cinza azulado.
     param([string]$Texto, [int]$X, [int]$Y, [int]$Largura = 0, [int]$Altura = 0, [float]$Tamanho = 9,
@@ -2216,6 +2466,10 @@ function Show-MaisFerramentas {
             @{ Texto = "Acertar Data e Hora"; Dica = "Escolhe o fuso horário e sincroniza o relógio pela internet (resolve erro de certificado nos sites)."; Acao = { Start-AcertarDataHora } },
             @{ Texto = "Chave do Windows (BIOS)"; Dica = "Mostra a chave original do Windows gravada na placa (notebooks e PCs de marca). Só leitura."; Acao = { Show-ChaveWindows } },
             @{ Texto = "Ponto de Restauração"; Dica = "Liga a Proteção do Sistema na unidade C: e cria um ponto de restauração agora."; Acao = { Start-PontoRestauracao } }
+        ) },
+        @{ Titulo = "WINDOWS UPDATE"; Itens = @(
+            @{ Texto = "Bloquear Atualizações"; Dica = "Bloqueia de vez as atualizações do Windows 10/11: serviços desativados e protegidos (dá 'Acesso negado'), políticas e tarefas."; Acao = { Start-BloqueioAtualizacoes -Acao bloquear } },
+            @{ Texto = "Desbloquear Atualizações"; Dica = "Desfaz o bloqueio: devolve serviços, permissões, políticas e tarefas como estavam antes."; Acao = { Start-BloqueioAtualizacoes -Acao desbloquear } }
         ) },
         @{ Titulo = "DISCO"; Itens = @(
             @{ Texto = "Teste de Disco (SMART)"; Dica = "Mostra o SMART detalhado e faz teste de leitura da superfície (rápido ou completo), estilo HD Scan."; Acao = { Show-TesteDisco } },
@@ -5039,6 +5293,18 @@ $form.Add_FormClosing({
 # --- V111: Altura da janela conforme o conteúdo e cores iniciais ---
 $form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($labelCredit.Bottom + 12))
 Set-Theme -ThemeName 'dark'
+
+# --- V114: senha (só pede se SAL e HASH estiverem preenchidos lá em cima) ---
+if ($script:senhaHash) {
+    Write-Etapa ("Janela aberta | PID {0} (pedindo senha)" -f $PID) # o iniciar.ps1 espera essa linha; sem ela acharia que travou
+    if (-not (Test-SenhaAbertura)) {
+        Write-Etapa "Senha não confirmada"
+        Write-Etapa "Janela fechada"
+        Restore-ConsoleWindow
+        Start-LimpezaFinal
+        return
+    }
+}
 
 # --- Mostrar a janela ---
 Write-Etapa "Janela montada, abrindo"
