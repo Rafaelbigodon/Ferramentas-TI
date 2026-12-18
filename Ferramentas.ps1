@@ -2465,6 +2465,7 @@ function Show-MaisFerramentas {
             @{ Texto = "Remover Apps de Fábrica"; Dica = "Lista os apps inúteis instalados (Candy Crush, TikTok, Clipchamp...) para marcar e remover."; Acao = { Start-RemoverApps } },
             @{ Texto = "Acertar Data e Hora"; Dica = "Escolhe o fuso horário e sincroniza o relógio pela internet (resolve erro de certificado nos sites)."; Acao = { Start-AcertarDataHora } },
             @{ Texto = "Chave do Windows (BIOS)"; Dica = "Mostra a chave original do Windows gravada na placa (notebooks e PCs de marca). Só leitura."; Acao = { Show-ChaveWindows } },
+            @{ Texto = "Histórico do Windows"; Dica = "Mostra se o Windows foi formatado do zero, atualizado por cima (ex.: 10 para 11) ou restaurado pelo 'Restaurar o PC', com a linha do tempo e a recomendação (ex.: atualizado por cima e lento = backup e formatação limpa). Só leitura."; Acao = { Show-HistoricoWindows } },
             @{ Texto = "Ponto de Restauração"; Dica = "Liga a Proteção do Sistema na unidade C: e cria um ponto de restauração agora."; Acao = { Start-PontoRestauracao } }
         ) },
         @{ Titulo = "WINDOWS UPDATE"; Itens = @(
@@ -2799,6 +2800,229 @@ function Show-ChaveWindows {
     Add-Log "Chave OEM encontrada na BIOS (Windows $txtEdicao)." -Type "Success"
     [void]$d.ShowDialog((Get-JanelaDona))
     $d.Dispose()
+}
+
+# #############################################################################
+# # V115: Histórico do Windows (formatado, atualizado por cima ou restaurado?)
+# # Só leitura: registro (Source OS), pastas Windows.old / $SysReset e perfis de usuário.
+# #############################################################################
+function Get-DadosInstalacao {
+    $paraData = { param($s) if ($s) { [DateTimeOffset]::FromUnixTimeSeconds([long]$s).LocalDateTime } else { $null } }
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $dados = @{
+        Atual = @{ Produto = "$($cv.ProductName)"; Build = [int]$cv.CurrentBuild; Ubr = $cv.UBR; Edicao = "$($cv.EditionID)"
+                   Versao = $(if ($cv.DisplayVersion) { "$($cv.DisplayVersion)" } else { "$($cv.ReleaseId)" }); Instalado = (& $paraData $cv.InstallDate) }
+        Anteriores = @(); WindowsOld = $null; SysReset = $null; Perfis = @()
+    }
+    # Cada atualização grande (inclusive 10 -> 11) deixa uma chave "Source OS (Updated on M/d/yyyy H:mm:ss)" com o Windows de antes
+    foreach ($k in @(Get-ChildItem 'HKLM:\SYSTEM\Setup' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Source OS*' })) {
+        $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+        if (-not $p -or -not $p.InstallDate) { continue }
+        $quando = $null
+        if ($k.PSChildName -match '\((?:Updated on )?([^)]+)\)') {
+            $d = [datetime]::MinValue
+            if ([datetime]::TryParseExact($Matches[1].Trim(), @('M/d/yyyy H:mm:ss', 'M/d/yyyy h:mm:ss tt'), [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$d)) { $quando = $d }
+        }
+        $dados.Anteriores += @{ Produto = "$($p.ProductName)"; Build = [int]$p.CurrentBuild; Edicao = "$($p.EditionID)"
+                                Versao = $(if ($p.DisplayVersion) { "$($p.DisplayVersion)" } else { "$($p.ReleaseId)" })
+                                Instalado = (& $paraData $p.InstallDate); Atualizado = $quando }
+    }
+    $old = Get-Item -LiteralPath "$env:SystemDrive\Windows.old" -Force -ErrorAction SilentlyContinue
+    if ($old) { $dados.WindowsOld = $old.CreationTime }
+    $rst = Get-Item -LiteralPath "$env:SystemDrive\`$SysReset" -Force -ErrorAction SilentlyContinue
+    if ($rst) { $dados.SysReset = $rst.CreationTime }
+    foreach ($u in @(Get-CimInstance Win32_UserProfile -Filter "Special=False" -ErrorAction SilentlyContinue)) {
+        $pasta = Get-Item -LiteralPath $u.LocalPath -Force -ErrorAction SilentlyContinue
+        if ($pasta) { $dados.Perfis += $pasta.CreationTime }
+    }
+    return $dados
+}
+
+function Get-HistoricoWindows {
+    param($Dados)
+    $mapa = @{ 10240 = '1507'; 10586 = '1511'; 14393 = '1607'; 15063 = '1703'; 16299 = '1709'; 17134 = '1803'; 17763 = '1809'; 18362 = '1903'; 18363 = '1909'
+               19041 = '2004'; 19042 = '20H2'; 19043 = '21H1'; 19044 = '21H2'; 19045 = '22H2'; 22000 = '21H2'; 22621 = '22H2'; 22631 = '23H2'; 26100 = '24H2'; 26200 = '25H2' }
+    $familia = { param($w) if ($w.Build -ge 22000) { 11 } else { 10 } }
+    $nome = {
+        param($w)
+        $n = ("$($w.Produto)" -replace '^Microsoft\s+', '')
+        if ($w.Build -ge 22000) { $n = $n -replace 'Windows 10', 'Windows 11' }
+        if (-not $n) { $n = "Windows $(& $familia $w)" }
+        $v = if ($w.Versao) { $w.Versao } elseif ($mapa.ContainsKey([int]$w.Build)) { $mapa[[int]$w.Build] } else { '' }
+        if ($v) { "$n $v" } else { "$n (build $($w.Build))" }
+    }
+    $fmt = { param($d) if ($d) { $d.ToString('dd/MM/yyyy') } else { '?' } }
+    $idade = {
+        param($d)
+        if (-not $d) { return '' }
+        $dias = ((Get-Date) - $d).TotalDays
+        if ($dias -ge 730) { "há {0:N0} anos" -f [math]::Floor($dias / 365) } elseif ($dias -ge 365) { 'há 1 ano' }
+        elseif ($dias -ge 60) { "há {0:N0} meses" -f [math]::Floor($dias / 30) } elseif ($dias -ge 2) { "há {0:N0} dias" -f [math]::Floor($dias) } else { 'agora há pouco' }
+    }
+
+    $atual = $Dados.Atual
+    # Tira repetidas (o Windows às vezes grava a mesma chave duas vezes)
+    $vistos = @{}; $ant = @()
+    foreach ($a in @($Dados.Anteriores | Where-Object { $_.Instalado } | Sort-Object { $_.Instalado })) {
+        $id = "$($a.Instalado.ToString('s'))|$($a.Build)"
+        if ($vistos.ContainsKey($id)) { continue }
+        $vistos[$id] = 1; $ant += $a
+    }
+
+    $eventos = New-Object System.Collections.ArrayList
+    $original = if ($ant.Count) { $ant[0] } else { $atual }
+    [void]$eventos.Add(@{ Data = $original.Instalado; Tipo = 'instalado'; Texto = "Instalação do $(& $nome $original)" })
+    $trocou = $null; $nAtualiz = 0
+    $semVersao = { param($w) (& $nome $w) -replace '\s+(\d\d[H\d]\d|\(build \d+\))$', '' }
+    $soVersao = { param($w) $t = (& $nome $w); if ($t -match '(\d\d[H\d]\d|build \d+)\)?$') { $Matches[1] } else { $t } }
+    for ($i = 0; $i -lt $ant.Count; $i++) {
+        $de = $ant[$i]; $para = if ($i + 1 -lt $ant.Count) { $ant[$i + 1] } else { $atual }
+        $quando = if ($de.Atualizado) { $de.Atualizado } else { $para.Instalado }
+        # A própria restauração ("Restaurar o PC") também deixa uma chave, com a mesma versão: não conta como atualização
+        if ($de.Build -eq $para.Build -and $Dados.SysReset -and $quando -and [math]::Abs(($quando - $Dados.SysReset).TotalDays) -le 3) { continue }
+        $nAtualiz++
+        if ($de.Build -eq $para.Build) {
+            [void]$eventos.Add(@{ Data = $quando; Tipo = 'atualizacao'; Texto = "Reinstalado por cima (mesma versão): $(& $nome $para)" })
+        } elseif ((& $semVersao $de) -eq (& $semVersao $para)) {
+            [void]$eventos.Add(@{ Data = $quando; Tipo = 'atualizacao'; Texto = "Atualização grande do $(& $semVersao $para): $(& $soVersao $de)  >  $(& $soVersao $para)" })
+            continue
+        } elseif ((& $familia $de) -ne (& $familia $para)) {
+            $trocou = @{ Data = $quando; De = (& $nome $de); Para = (& $nome $para) }
+            [void]$eventos.Add(@{ Data = $quando; Tipo = 'troca'; Texto = "ATUALIZADO por cima: $(& $nome $de)  >  $(& $nome $para)" })
+        } else {
+            [void]$eventos.Add(@{ Data = $quando; Tipo = 'atualizacao'; Texto = "Atualização grande: $(& $nome $de)  >  $(& $nome $para)" })
+        }
+    }
+    $resetRecente = $Dados.SysReset -and $atual.Instalado -and [math]::Abs(($Dados.SysReset - $atual.Instalado).TotalDays) -le 3
+    if ($Dados.SysReset) { [void]$eventos.Add(@{ Data = $Dados.SysReset; Tipo = 'restaurado'; Texto = "Restaurar o PC (o Windows se reinstalou sozinho)" }) }
+    $eventos = @($eventos | Sort-Object { if ($_.Data) { $_.Data } else { [datetime]::MinValue } })
+
+    $perfis = @($Dados.Perfis | Where-Object { $_ } | Sort-Object)
+    $perfilAntigo = $atual.Instalado -and $perfis.Count -and $perfis[0] -lt $atual.Instalado.AddDays(-1)
+
+    $r = @{ Eventos = $eventos; Atual = (& $nome $atual); Edicao = $atual.Edicao; Build = "$($atual.Build).$($atual.Ubr)"
+            Instalado = (& $fmt $atual.Instalado); Original = (& $fmt $original.Instalado); IdadeOriginal = (& $idade $original.Instalado)
+            Atualizacoes = $nAtualiz; Dica = '' }
+    if ($resetRecente) {
+        $r.Status = 'RESTAURADO'; $r.Cor = 'Magenta'
+        $r.Titulo = "Restaurado pelo 'Restaurar o PC' em $(& $fmt $Dados.SysReset)"
+        $r.Texto = "Não foi formatado com pendrive: o próprio Windows se reinstalou" + $(if ($perfilAntigo) { ", mantendo os arquivos e o perfil do usuário." } else { "." }) +
+                   $(if ($original -ne $atual) { " O Windows original é de $($r.Original) ($($r.IdadeOriginal))." } else { '' })
+        $r.Dica = "A restauração reaproveita a imagem do próprio Windows (com os drivers e programas do fabricante). Se continuar lento, o ideal é formatação limpa com pendrive."
+    } elseif ($trocou) {
+        $r.Status = 'ATUALIZADO'; $r.Cor = 'Ambar'
+        $r.Titulo = "ATUALIZADO por cima em $(& $fmt $trocou.Data): NÃO foi formatado"
+        $r.Texto = "Era $($trocou.De) e virou $($trocou.Para) pela atualização do próprio Windows. A instalação original é de $($r.Original) ($($r.IdadeOriginal))."
+        $r.Dica = "Windows atualizado por cima carrega restos do sistema antigo (programas, drivers e lixo). Se está lento, o ideal é backup e formatação limpa."
+    } elseif ($nAtualiz) {
+        $r.Status = 'FORMATADO + ATUALIZADO'; $r.Cor = 'Ciano'
+        $r.Titulo = "Formatado em $($r.Original) e depois atualizado $nAtualiz vez(es)"
+        $r.Texto = "Instalação limpa do $(& $nome $original) ($($r.IdadeOriginal)). Depois recebeu atualização grande pelo Windows Update, sem trocar de Windows; a última em $(& $fmt $eventos[-1].Data)."
+    } elseif ($perfilAntigo) {
+        $r.Status = 'ATENÇÃO'; $r.Cor = 'Ambar'
+        $r.Titulo = "Instalação de $($r.Instalado), mas com perfil de usuário mais antigo"
+        $r.Texto = "Tem perfil de usuário de $(& $fmt $perfis[0]), antes da instalação: os dados vieram da instalação anterior. Provavelmente não foi formatação limpa."
+    } else {
+        $r.Status = 'FORMATADO'; $r.Cor = 'Verde'
+        $r.Titulo = "Formatado (instalação limpa) em $($r.Instalado)"
+        $r.Texto = "Nenhum rastro de Windows anterior: foi instalado do zero ($(& $idade $atual.Instalado)) e não recebeu atualização grande desde então."
+    }
+    $r.Rastros = @(
+        "Atualizações grandes registradas (Source OS): $nAtualiz"
+        $(if ($Dados.WindowsOld) { "Pasta Windows.old: existe, de $(& $fmt $Dados.WindowsOld) (sobra da última atualização ou restauração)" } else { "Pasta Windows.old: não existe (o Windows apaga uns 10 dias depois)" })
+        $(if ($Dados.SysReset) { "Pasta `$SysReset: existe, de $(& $fmt $Dados.SysReset) (usaram o 'Restaurar o PC')" } else { "Pasta `$SysReset: não existe (não usaram o 'Restaurar o PC')" })
+        $(if ($perfis.Count) { "Perfis de usuário: $($perfis.Count), o mais antigo de $(& $fmt $perfis[0])" + $(if ($perfilAntigo) { " (mais antigo que a instalação: veio do Windows anterior)" } else { '' }) } else { "Perfis de usuário: nenhum encontrado" })
+    )
+    return $r
+}
+
+function Show-HistoricoWindows {
+    try { $h = Get-HistoricoWindows -Dados (Get-DadosInstalacao) }
+    catch { Add-Log "Histórico do Windows: $($_.Exception.Message)" -Type "Error"; return }
+    $c = Get-CoresTema
+    $corDe = @{ 'Verde' = $c.Verde; 'Ciano' = $c.Ciano; 'Ambar' = $c.Ambar; 'Magenta' = $c.Magenta; 'Vermelho' = $c.Vermelho }
+    $w = New-JanelaAuxiliar -Titulo "Histórico do Windows  ·  formatado ou atualizado?" -Largura 760 -Altura 648
+
+    # Veredito
+    $cab = New-Cartao -X 16 -Y 16 -Largura 728 -Altura 118
+    $chip = New-Object IdeiaInfo.Neon.Etiqueta
+    $chip.Height = 30; $chip.Font = New-Object System.Drawing.Font($defaultFontFamily, 10, [System.Drawing.FontStyle]::Bold)
+    $chip.Location = New-Object System.Drawing.Point(16, 14); $chip.Text = $h.Status; $chip.Cor = $corDe[$h.Cor]
+    $lblTit = New-RotuloNeon -Texto $h.Titulo -X 16 -Y 52 -Largura 696 -Altura 26 -Tamanho 12.5 -Negrito
+    $lblTxt = New-RotuloNeon -Texto $h.Texto -X 16 -Y 80 -Largura 696 -Altura 34 -Tamanho 9 -Apagado
+    $cab.Controls.AddRange(@($chip, $lblTit, $lblTxt))
+
+    # Cartõezinhos
+    $fonteValor = New-Object System.Drawing.Font($defaultFontFamily, 12.5, [System.Drawing.FontStyle]::Bold)
+    $infos = @(
+        @('Windows agora', ($h.Atual -replace '^Windows ', '' -replace 'Single Language', 'SL')),
+        @('Instalação atual', $h.Instalado),
+        @('Windows original de', $h.Original),
+        @('Atualizações grandes', "$($h.Atualizacoes)")
+    )
+    $cartoes = @()
+    for ($i = 0; $i -lt 4; $i++) {
+        $k = New-Cartao -X (16 + $i * 185) -Y 146 -Largura 173 -Altura 66 -Titulo $infos[$i][0]
+        $v = New-RotuloNeon -Texto $infos[$i][1] -X 12 -Y 28 -Largura 156 -Altura 28
+        $v.Font = $fonteValor
+        if ($i -eq 2 -and $h.Status -in "ATUALIZADO", "RESTAURADO") { $v.ForeColor = $c.Ambar }
+        $k.Controls.Add($v); $cartoes += $k
+    }
+
+    # Linha do tempo (desenhada)
+    $cartTempo = New-Cartao -X 16 -Y 224 -Largura 728 -Altura 252 -Titulo 'Linha do tempo'
+    $ev = @($h.Eventos)
+    if ($ev.Count -gt 7) { $ev = @($ev[0]) + @(@{ Data = $null; Tipo = 'mais'; Texto = "... mais $($ev.Count - 7) atualização(ões) no meio" }) + @($ev[-6..-1]) }
+    $pnl = New-Object System.Windows.Forms.Panel
+    $pnl.Location = New-Object System.Drawing.Point(10, 36); $pnl.Size = New-Object System.Drawing.Size(708, 208); $pnl.BackColor = $c.Painel
+    $corTipo = @{ 'instalado' = $c.Verde; 'troca' = $c.Ambar; 'atualizacao' = $c.Ciano; 'restaurado' = $c.Magenta; 'mais' = $c.Apagado }
+    $fData = New-Object System.Drawing.Font($c.Mono, 9)
+    $fTexto = New-Object System.Drawing.Font($defaultFontFamily, 9.5)
+    $fForte = New-Object System.Drawing.Font($defaultFontFamily, 9.5, [System.Drawing.FontStyle]::Bold)
+    $pnl.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+        $passo = 29; $x = 104
+        if ($ev.Count -gt 1) {
+            $caneta = New-Object System.Drawing.Pen($c.Linha, 2)
+            $g.DrawLine($caneta, $x, 14, $x, 14 + ($ev.Count - 1) * $passo); $caneta.Dispose()
+        }
+        for ($i = 0; $i -lt $ev.Count; $i++) {
+            $y = 14 + $i * $passo; $cor = $corTipo[$ev[$i].Tipo]
+            $data = if ($ev[$i].Data) { $ev[$i].Data.ToString('dd/MM/yyyy') } else { '' }
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $data, $fData, (New-Object System.Drawing.Rectangle(0, ($y - 9), 90, 18)), $c.Apagado, [System.Windows.Forms.TextFormatFlags]'Right, VerticalCenter')
+            $pincel = New-Object System.Drawing.SolidBrush($cor)
+            $g.FillEllipse($pincel, $x - 6, $y - 6, 12, 12); $pincel.Dispose()
+            $ultimo = ($i -eq $ev.Count - 1)
+            if ($ultimo) { $anel = New-Object System.Drawing.Pen($cor, 1.5); $g.DrawEllipse($anel, $x - 10, $y - 10, 20, 20); $anel.Dispose() }
+            $fonte = if ($ev[$i].Tipo -in 'troca', 'restaurado' -or $ultimo) { $fForte } else { $fTexto }
+            $corTxt = if ($ev[$i].Tipo -in 'troca', 'restaurado') { $cor } elseif ($ev[$i].Tipo -eq 'mais') { $c.Apagado } else { $c.Texto }
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $ev[$i].Texto, $fonte, (New-Object System.Drawing.Rectangle(($x + 20), ($y - 10), 580, 20)), $corTxt, [System.Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis')
+        }
+    })
+    $cartTempo.Controls.Add($pnl)
+
+    # Rastros e dica
+    $cartRastro = New-Cartao -X 16 -Y 488 -Largura 728 -Altura 108 -Titulo 'Rastros encontrados'
+    $lblRastro = New-RotuloNeon -Texto ($h.Rastros -join "`n") -X 14 -Y 30 -Largura 700 -Altura 74 -Tamanho 8.5 -Apagado
+    $cartRastro.Controls.Add($lblRastro)
+
+    $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 16 -Y 606 -Largura 150 -Altura 34 -Destaque
+    $lblDica = New-RotuloNeon -Texto $(if ($h.Dica) { "Recomendação: $($h.Dica)" } else { "" }) -X 176 -Y 606 -Largura 460 -Altura 36 -Tamanho 8.5 -Cor $c.Ambar
+    $btnFechar = New-BotaoJanela -Texto "Fechar" -X 646 -Y 606 -Largura 98 -Altura 34
+    $btnFechar.Add_Click({ $w.Close() })
+    $btnCopiar.Add_Click({
+        $t = "HISTÓRICO DO WINDOWS - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n" +
+             "$($h.Status): $($h.Titulo)`r`n$($h.Texto)`r`n`r`nWindows agora: $($h.Atual) (build $($h.Build))`r`n`r`nLINHA DO TEMPO`r`n" +
+             (($h.Eventos | ForEach-Object { "  $(if ($_.Data) { $_.Data.ToString('dd/MM/yyyy') } else { '          ' })  $($_.Texto)" }) -join "`r`n") +
+             "`r`n`r`nRASTROS`r`n" + (($h.Rastros | ForEach-Object { "  $_" }) -join "`r`n") + $(if ($h.Dica) { "`r`n`r`nRECOMENDAÇÃO: $($h.Dica)" } else { '' })
+        [System.Windows.Forms.Clipboard]::SetText($t)
+        Add-Log "Histórico do Windows copiado para a área de transferência." -Type "Success"
+    })
+    $w.Controls.AddRange(@($cab) + $cartoes + @($cartTempo, $cartRastro, $btnCopiar, $lblDica, $btnFechar)); $w.CancelButton = $btnFechar
+    Add-Log "Histórico do Windows: $($h.Status) - $($h.Titulo)" -Type $(if ($h.Cor -eq 'Ambar' -or $h.Cor -eq 'Magenta') { 'Warning' } else { 'Success' })
+    [void]$w.ShowDialog((Get-JanelaDona))
+    $w.Dispose()
 }
 
 # #############################################################################
@@ -3869,16 +4093,46 @@ function Show-TesteDisco {
 
     # ---------- Coluna da direita: teste de superfície ----------
     $cartaoSup = New-Cartao -X 508 -Y 64 -Largura 476 -Altura 492 -Titulo 'Teste de superfície (só leitura)'
-    $btnRapido = New-BotaoJanela -Texto "Leitura completa" -X 14 -Y 30 -Largura 170 -Altura 34
-    $btnCompleto = New-BotaoJanela -Texto "Verificação completa" -X 190 -Y 30 -Largura 170 -Altura 34
+    $btnRapido = New-BotaoJanela -Texto "Leitura completa" -X 14 -Y 30 -Largura 180 -Altura 34
+    $btnCompleto = New-BotaoJanela -Texto "Verificação completa" -X 200 -Y 30 -Largura 202 -Altura 34
     $ToolTip.SetToolTip($btnRapido, "O Windows lê o disco inteiro, bloco por bloco, e cronometra cada um (testa disco + cabo + porta).")
-    $ToolTip.SetToolTip($btnCompleto, "O próprio disco confere cada setor por dentro, sem mandar os dados pelo cabo (só a superfície). Só HD/SSD SATA.")
-    $btnParar = New-BotaoJanela -Texto "Parar" -X 370 -Y 30 -Largura 92 -Altura 34
+    $ToolTip.SetToolTip($btnCompleto, "O próprio disco confere cada setor por dentro, sem mandar os dados pelo cabo. Em SSD é bem mais lenta que a leitura.")
+    # Tempo estimado de cada teste para o disco escolhido, em minutos.
+    # Velocidades medidas: HD ~100 MB/s nos dois testes; SSD SATA lê ~350 MB/s; na verificação o SSD confere
+    # a parte ocupada a ~30 MB/s e a parte vazia a ~300 MB/s (não tem o que conferir). Por isso conta o espaço usado.
+    $usadoCache = @{}
+    $estimarMin = {
+        param($d, [string]$modo)
+        $ssd = "$($fisicos["$($d.Number)"].MediaType)" -eq 'SSD'; $bus = "$($d.BusType)"
+        if ($modo -eq 'verificação') {
+            if (-not $ssd) { return $d.Size / 100MB / 60 }
+            $k = "$($d.Number)"
+            if (-not $usadoCache.ContainsKey($k)) {
+                $u = [double]0
+                foreach ($p in @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue)) {
+                    $v = $p | Get-Volume -ErrorAction SilentlyContinue
+                    if ($v -and $v.Size) { $u += $v.Size - $v.SizeRemaining } else { $u += $p.Size }
+                }
+                $usadoCache[$k] = [math]::Min($u, [double]$d.Size)
+            }
+            $u = $usadoCache[$k]
+            return ($u / 30MB + ($d.Size - $u) / 300MB) / 60
+        }
+        $mbs = if ($bus -eq 'NVMe') { 1500 } elseif ($ssd) { $(if ($bus -eq 'USB') { 250 } else { 350 }) } else { $(if ($bus -eq 'USB') { 90 } else { 100 }) }
+        return $d.Size / ($mbs * 1MB) / 60
+    }
+    $textoTempo = { param($m) if ($m -ge 60) { $h = [math]::Floor($m / 60); $r = [math]::Round(($m - $h * 60) / 10) * 10; if ($r -ge 60) { $h++; $r = 0 }; "{0}h{1:00}" -f $h, $r } else { "{0} min" -f [math]::Max(1, [math]::Ceiling($m)) } }
+    $mostrarEstimativas = {
+        $d = $discos[$cmb.SelectedIndex]; if (-not $d) { return }
+        $btnRapido.Text = "Leitura completa (~$(& $textoTempo (& $estimarMin $d 'leitura')))"
+        $btnCompleto.Text = if ("$($d.BusType)" -in 'NVMe', 'USB', 'RAID') { "Verificação completa" } else { "Verificação completa (~$(& $textoTempo (& $estimarMin $d 'verificação')))" }
+    }
+    $btnParar = New-BotaoJanela -Texto "Parar" -X 408 -Y 30 -Largura 54 -Altura 34
     $btnParar.Enabled = $false
     $barra = New-Object IdeiaInfo.Neon.Barra
     $barra.Location = New-Object System.Drawing.Point(14, 76); $barra.Size = New-Object System.Drawing.Size(448, 8); $barra.Maximo = $celulas
     $barra.Cor = $c.Ciano; $barra.Cor2 = $c.Violeta
-    $lblStatus = New-RotuloNeon -Texto "Nenhum teste grava no disco. A Leitura funciona até em HD por USB." -X 14 -Y 88 -Largura 448 -Altura 20 -Tamanho 8.5 -Apagado
+    $lblStatus = New-RotuloNeon -Texto "Nenhum teste grava no disco. O tempo nos botões é a estimativa para este disco." -X 14 -Y 88 -Largura 448 -Altura 20 -Tamanho 8.5 -Apagado
     $pic = New-Object System.Windows.Forms.PictureBox
     $pic.Location = New-Object System.Drawing.Point(28, 114)
     $pic.Size = New-Object System.Drawing.Size(($colunasGrade * $tamCelula), ([math]::Ceiling($celulas / $colunasGrade) * $tamCelula))
@@ -4180,14 +4434,12 @@ function Show-TesteDisco {
         $st = Get-StatusAutoTeste -Pnp $sm.Info.Pnp
         $sata = $st -and $sm.Info.Bus -notin 'NVMe', 'USB'
         $ssd = "$($fisicos["$($d.Number)"].MediaType)" -eq 'SSD'
-        $mbs = if ($ssd) { 400 } else { 100 }
-        $minSup = $d.Size / ($mbs * 1MB) / 60
         # Em SSD a verificação é até 10x mais lenta que a leitura (o controlador confere setor por setor sem acelerar)
         # e a leitura já passa pela mesma memória: fica de fora do diagnóstico.
         $verif = $sata -and -not $ssd
         $fila = @(); if ($verif) { $fila += 'verificação' }; $fila += 'leitura'; if ($sata) { $fila += 'auto' }
-        $minTotal = $minSup * $(if ($verif) { 2 } else { 1 }) + $(if ($sata) { $st.Longo } else { 0 })
-        $tempo = if ($minTotal -ge 60) { "cerca de {0:N1} horas" -f ($minTotal / 60) } else { "cerca de {0:N0} minutos" -f [math]::Max(1, $minTotal) }
+        $minTotal = (& $estimarMin $d 'leitura') + $(if ($verif) { & $estimarMin $d 'verificação' } else { 0 }) + $(if ($sata) { $st.Longo } else { 0 })
+        $tempo = "cerca de $(& $textoTempo $minTotal)"
         $passos = @('1. Análise do SMART e nota de saúde (na hora)')
         $n = 2
         if ($verif) { $passos += "$n. Verificação completa: o disco confere cada setor por dentro"; $n++ }
@@ -4387,9 +4639,7 @@ public static class LeitorDisco {
         $d = $discos[$cmb.SelectedIndex]
         if (-not $direto) {
             $tipo = "$($fisicos["$($d.Number)"].MediaType)"
-            $mbs = if ($tipo -eq 'SSD') { $(if ($modo -eq 'verificação') { 40 } else { 400 }) } else { 100 }
-            $h = $d.Size / ($mbs * 1MB) / 3600
-            $est = if ($h -ge 1) { "cerca de {0:N1} horas" -f $h } else { "cerca de {0:N0} minutos" -f [math]::Max(1, $h * 60) }
+            $est = "cerca de $(& $textoTempo (& $estimarMin $d $modo))"
             $como = if ($modo -eq 'verificação') { "A verificação completa faz o próprio disco conferir cada setor por dentro ($('{0:N0}' -f ($d.Size / 1GB)) GB), sem mandar os dados pelo cabo." } else { "A leitura completa lê o disco inteiro pelo Windows ($('{0:N0}' -f ($d.Size / 1GB)) GB), bloco por bloco." }
             if ($modo -eq 'verificação' -and $tipo -eq 'SSD') { $como += "`n`nATENÇÃO: em SSD a verificação é até 10x mais lenta que a leitura (o SSD confere setor por setor sem acelerar). Para SSD, a Leitura completa acha os mesmos problemas bem mais rápido." }
             if (-not (Confirm-Acao "$como`nEstimativa: $est (depende do disco e da conexão).`nNão grava nada no disco.`n`nComeçar?" "$($nomesEtapa[$modo]) completa")) { return }
@@ -4441,7 +4691,7 @@ public static class LeitorDisco {
         }
         [System.Windows.Forms.Clipboard]::SetText($t); Add-Log "Resultado do teste de disco copiado." -Type "Success"
     })
-    $cmb.Add_SelectedIndexChanged({ $estado.AutoTeste = $null; $btnAutoParar.Visible = $false; & $mostrarSmart; try { & $atualizarAuto } catch {}; & $limparGrade; $lblVeredito.Text = ""; $chipSup.Visible = $false; $barra.Valor = 0; for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "0" } })
+    $cmb.Add_SelectedIndexChanged({ $estado.AutoTeste = $null; $btnAutoParar.Visible = $false; & $mostrarEstimativas; & $mostrarSmart; try { & $atualizarAuto } catch {}; & $limparGrade; $lblVeredito.Text = ""; $chipSup.Visible = $false; $barra.Valor = 0; for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "0" } })
     $w.Add_FormClosing({
         param($s, $e)
         if ($estado.Job) {
@@ -5593,7 +5843,7 @@ if (Test-Path $robotPath) {
 $buttonMais = New-Object IdeiaInfo.Neon.Botao
 $buttonMais.Location = New-Object System.Drawing.Point($LayoutMargin, $ButtonY)
 $buttonMais.Size = New-Object System.Drawing.Size(($ButtonWidth + 20), 34)
-Style-ButtonWithTheme $buttonMais ("Mais Ferramentas  " + [char]0x25B8) "Pós-formatação, remover apps, data e hora, chave da BIOS, ponto de restauração, teste de disco, chkdsk, teste de tela e teclado, Wi-Fi." $buttonFont $accentColor ([System.Drawing.Color]::White) $accentColor ([System.Drawing.Color]::FromArgb(255, 0, 95, 170)) ([System.Drawing.Color]::FromArgb(255, 0, 80, 145))
+Style-ButtonWithTheme $buttonMais ("Mais Ferramentas  " + [char]0x25B8) "Pós-formatação, remover apps, data e hora, chave da BIOS, histórico do Windows, ponto de restauração, teste de disco, chkdsk, teste de tela e teclado, Wi-Fi." $buttonFont $accentColor ([System.Drawing.Color]::White) $accentColor ([System.Drawing.Color]::FromArgb(255, 0, 95, 170)) ([System.Drawing.Color]::FromArgb(255, 0, 80, 145))
 $buttonMais.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Principal
 $buttonMais.Add_Click({ Play-ClickSound; Show-MaisFerramentas })
 $buttonMais.Visible = $false; $form.Controls.Add($buttonMais); $ControlsToAnimate.Add($buttonMais)
