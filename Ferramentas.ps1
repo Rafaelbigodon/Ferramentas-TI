@@ -1606,7 +1606,37 @@ function Start-DesativarControleInteligente {
     try {
         Set-ItemProperty -Path $chave -Name VerifiedAndReputablePolicyState -Value 0 -Type DWord -ErrorAction Stop
         $ciTool = Join-Path $env:SystemRoot 'System32\CiTool.exe'
-        if (Test-Path $ciTool) { & $ciTool --refresh 2>&1 | Out-Null } # aplica a política sem precisar esperar
+        if (Test-Path $ciTool) {
+            # Aplica a política sem esperar o reinício. Roda separado, sem janela, com a
+            # entrada fechada (em alguns Windows o CiTool fica esperando uma tecla) e
+            # com limite de 20 s, para a ferramenta nunca travar aqui.
+            Add-Log "Aplicando a mudança (CiTool)..." -Type "Info"
+            try {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $ciTool
+                $psi.Arguments = '--refresh'
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $psi.RedirectStandardInput = $true
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $proc.StandardInput.Close()
+                $null = $proc.StandardOutput.ReadToEndAsync()
+                $null = $proc.StandardError.ReadToEndAsync()
+                $limite = (Get-Date).AddSeconds(20)
+                while (-not $proc.WaitForExit(200)) {
+                    [System.Windows.Forms.Application]::DoEvents()
+                    if ((Get-Date) -gt $limite) {
+                        try { $proc.Kill() } catch {}
+                        Add-Log "O CiTool não respondeu e foi encerrado. Sem problema: a mudança vale depois de reiniciar." -Type "Warning"
+                        break
+                    }
+                }
+            } catch {
+                Add-Log "Não foi possível rodar o CiTool ($($_.Exception.Message)). A mudança vale depois de reiniciar." -Type "Warning"
+            }
+        }
         $novo = (Get-ItemProperty $chave -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
         if ($novo -eq 0) {
             Add-Log "Controle Inteligente de Aplicativos DESATIVADO. Reinicie o PC antes de instalar o Office/programas." -Type "Success"
