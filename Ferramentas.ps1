@@ -1,5 +1,5 @@
 ﻿# #############################################################################
-# # FERRAMENTA DE SISTEMA UNIFICADA (IDEIA INFORMATICA)
+# # TECBOX - FERRAMENTAS DO TÉCNICO
 # # Versao Grafica (PowerShell + WinForms) - V112 (submenus e ferramentas de bancada)
 # #############################################################################
 
@@ -282,7 +282,7 @@ $script:isMuted = $false # V103: Controla a musica de fundo
 if ($script:playSpecialOpening -eq $false) {
     # Abertura Normal (99% das vezes)
     Add-Log "============================================================"
-    Add-Log "Bem-vindo ao Assistente de ferramentas IDEIA INFORMATICA!"
+    Add-Log "Bem-vindo ao TecBox!"
     Add-Log "============================================================"
     Start-Sleep -Seconds 1
 } else {
@@ -1632,7 +1632,7 @@ function Get-JanelaDona {
 }
 
 # #############################################################################
-# # V113: KIT VISUAL "NEON" (mesma linguagem visual do Cybergen Conecta)
+# # V113: KIT VISUAL "NEON"
 # #############################################################################
 # Peças desenhadas por código (nada de imagem para baixar): janela sem a barra branca do Windows,
 # botão neon, cartão com filete ciano/magenta, etiqueta de status com bolinha e barra de medida.
@@ -1747,14 +1747,14 @@ namespace IdeiaInfo.Neon {
             using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(0, 0, w, Topo), Paleta.Painel2, Paleta.Fundo, 90f)) g.FillRectangle(b, 0, 0, w, Topo);
             using (Pen p = new Pen(Paleta.Linha)) g.DrawLine(p, 0, Topo - 1, w, Topo - 1);
             Paleta.Filete(g, 0, w * 0.6f, Topo - 1, 150);
-            // marca: losango + IDEIA (mono) + título
+            // marca: losango + TECBOX (mono) + título
             PointF[] los = { new PointF(18, 14), new PointF(24, 20), new PointF(18, 26), new PointF(12, 20) };
             using (SolidBrush b = new SolidBrush(Paleta.Alfa(Paleta.Ciano, 70))) g.FillEllipse(b, 9, 11, 18, 18);
             using (SolidBrush b = new SolidBrush(Paleta.Ciano)) g.FillPolygon(b, los);
             using (Font fm = new Font(Paleta.FonteMono, 10f, FontStyle.Bold))
             using (Font ft = new Font("Segoe UI Semibold", 10f)) {
-                Size sm = TextRenderer.MeasureText(g, "IDEIA", fm, Size.Empty, TextFormatFlags.NoPadding);
-                TextRenderer.DrawText(g, "IDEIA", fm, new Point(32, 13), Paleta.Ciano, TextFormatFlags.NoPadding);
+                Size sm = TextRenderer.MeasureText(g, "TECBOX", fm, Size.Empty, TextFormatFlags.NoPadding);
+                TextRenderer.DrawText(g, "TECBOX", fm, new Point(32, 13), Paleta.Ciano, TextFormatFlags.NoPadding);
                 int x = 32 + sm.Width + 8;
                 using (SolidBrush b = new SolidBrush(Paleta.Magenta)) g.FillEllipse(b, x, 19, 4, 4);
                 TextRenderer.DrawText(g, Text, ft, new Rectangle(x + 12, 0, w - x - 70, Topo - 1), Paleta.Texto,
@@ -3038,7 +3038,7 @@ function Start-PontoRestauracao {
         $antes = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
         "Criando o ponto (pode levar 1 ou 2 minutos)..."
         try {
-            Checkpoint-Computer -Description ("IDEIA INFORMATICA - " + (Get-Date -Format 'dd/MM/yyyy HH:mm')) -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+            Checkpoint-Computer -Description ("TecBox - " + (Get-Date -Format 'dd/MM/yyyy HH:mm')) -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
         } catch { "ERRO|Falha ao criar: $($_.Exception.Message)"; return }
         $depois = @(Get-ComputerRestorePoint -ErrorAction SilentlyContinue).Count
         if ($depois -gt $antes) { "OK|Ponto de restauração criado ($depois no total)." }
@@ -5284,7 +5284,7 @@ $warnTextLight = [System.Drawing.Color]::FromArgb(255, 190, 90, 0)      # botõe
 
 # --- Configuracao Base do Formulario ---
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Ferramentas IDEIA INFORMÁTICA - V113"
+$form.Text = "TecBox - V113"
 $form.ClientSize = New-Object System.Drawing.Size(940, 700) # V111: Janela larga com log na lateral (altura ajustada no layout)
 $form.StartPosition = "CenterScreen"
 $form.TopMost = $false
@@ -5366,7 +5366,7 @@ $header.Controls.Add($labelPcInfo)
 
 # --- Titulo (com Easter Eggs Uptime e Shake V91) ---
 $label = New-Object System.Windows.Forms.Label; $label.Location = New-Object System.Drawing.Point(36, 10); $label.Size = New-Object System.Drawing.Size(560, 32); # V111: Agora é o título do cabeçalho
-$label.Text = "IDEIA INFORMÁTICA  ·  Ferramentas"; $label.Font = $headerTitleFont; $label.ForeColor = [IdeiaInfo.Neon.Paleta]::Texto; $label.BackColor = [System.Drawing.Color]::Transparent
+$label.Text = "TecBox  ·  Ferramentas do técnico"; $label.Font = $headerTitleFont; $label.ForeColor = [IdeiaInfo.Neon.Paleta]::Texto; $label.BackColor = [System.Drawing.Color]::Transparent
 $label.Visible = $false
 $label.Cursor = [System.Windows.Forms.Cursors]::Hand # Indica clicável
 $label.Add_Click({
@@ -5848,7 +5848,7 @@ $buttonMais.Estilo = [IdeiaInfo.Neon.EstiloBotao]::Principal
 $buttonMais.Add_Click({ Play-ClickSound; Show-MaisFerramentas })
 $buttonMais.Visible = $false; $form.Controls.Add($buttonMais); $ControlsToAnimate.Add($buttonMais)
 
-$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(($LayoutMargin + $ButtonWidth + 36), $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 34); $labelCredit.Text = "Criado por: IDEIA INFORMÁTICA  ·  V113"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
+$labelCredit = New-Object System.Windows.Forms.Label; $labelCredit.Location = New-Object System.Drawing.Point(($LayoutMargin + $ButtonWidth + 36), $ButtonY); $labelCredit.Size = New-Object System.Drawing.Size(300, 34); $labelCredit.Text = "TecBox  ·  V113"; $labelCredit.TextAlign = "MiddleLeft"; $labelCredit.Font = $creditFont; $labelCredit.ForeColor = $darkForeColor; $labelCredit.BackColor = $darkBackColor;
 $labelCredit.Visible = $false;
 # V111: Easter egg "Fuleiro" (5 cliques nos créditos) removido
 

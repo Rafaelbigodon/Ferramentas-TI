@@ -1,5 +1,5 @@
 # #############################################################################
-# # IDEIA INFORMATICA - Inicializador das Ferramentas
+# # TecBox - Inicializador das Ferramentas
 # # Uso: irm <link curto> | iex
 # # Baixa os arquivos do GitHub para %TEMP%\IdeiaInformatica e abre a ferramenta.
 # #############################################################################
@@ -32,7 +32,7 @@ $Arquivos = @(
 )
 
 Write-Host ""
-Write-Host "  IDEIA INFORMATICA - Ferramentas" -ForegroundColor Cyan
+Write-Host "  TecBox - Ferramentas do tecnico" -ForegroundColor Cyan
 
 # 2b. Sempre a versao mais nova: o endereco ".../main" fica alguns minutos em cache depois de cada atualizacao.
 #     Pergunta ao GitHub qual e o ultimo commit e baixa por ele (endereco fixo, sem cache velho).
