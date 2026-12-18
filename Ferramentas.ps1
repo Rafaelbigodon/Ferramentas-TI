@@ -3522,6 +3522,99 @@ function Get-VidaSmart {
     return $null
 }
 
+function Invoke-AutoTesteSmart {
+    # Manda o comando SMART "EXECUTE OFF-LINE IMMEDIATE" direto para o disco (ATA pass-through, igual ao CrystalDiskInfo/HDD Scan).
+    # Sub: 1 = curto, 2 = estendido, 0x7F = parar. O disco testa sozinho por dentro, sem apagar nada, e o PC continua usável.
+    # Devolve 0 se o disco aceitou; outro número = não aceitou (NVMe, USB ou controladora que não repassa o comando).
+    param([int]$Numero, [int]$Sub)
+    try {
+        if (-not ('IdeiaInfo.AtaComando' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace IdeiaInfo {
+    public static class AtaComando {
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern SafeFileHandle CreateFile(string nome, uint acesso, uint compart, IntPtr seg, uint disp, uint flags, IntPtr modelo);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle h, uint codigo, byte[] entrada, int tamEntrada, byte[] saida, int tamSaida, out int devolvido, IntPtr ov);
+        public static int SmartOffline(int disco, byte sub) {
+            using (SafeFileHandle h = CreateFile("\\\\.\\PhysicalDrive" + disco, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+                if (h.IsInvalid) return Marshal.GetLastWin32Error();
+                // ATA_PASS_THROUGH_EX: 48 bytes no Windows 64 bits (40 no 32); CurrentTaskFile no fim da estrutura
+                int tam = IntPtr.Size == 8 ? 48 : 40, tf = tam - 8;
+                byte[] b = new byte[tam];
+                BitConverter.GetBytes((ushort)tam).CopyTo(b, 0);
+                BitConverter.GetBytes((ushort)1).CopyTo(b, 2);     // ATA_FLAGS_DRDY_REQUIRED, sem dados
+                BitConverter.GetBytes(30).CopyTo(b, 12);           // timeout (s)
+                b[tf + 0] = 0xD4;  // feature: SMART EXECUTE OFF-LINE IMMEDIATE
+                b[tf + 2] = sub;   // LBA low: tipo do teste
+                b[tf + 3] = 0x4F; b[tf + 4] = 0xC2;               // assinatura SMART
+                b[tf + 5] = 0xA0;
+                b[tf + 6] = 0xB0;  // comando SMART
+                int dev;
+                if (!DeviceIoControl(h, 0x4D02C, b, tam, b, tam, out dev, IntPtr.Zero)) return Marshal.GetLastWin32Error();
+                if ((b[tf + 6] & 0x01) != 0) return -1;   // registrador de status com ERR: o disco recusou
+                return 0;
+            }
+        }
+    }
+}
+'@
+        }
+        return [IdeiaInfo.AtaComando]::SmartOffline($Numero, [byte]$Sub)
+    } catch { return -2 }
+}
+
+function Get-StatusAutoTeste {
+    # Lê da tabela SMART (byte 363) como está o autoteste: código (15 = rodando), quanto falta e os tempos previstos
+    param([string]$Pnp)
+    if (-not $Pnp) { return $null }
+    try {
+        $d = Get-CimInstance -Namespace root\wmi -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop |
+            Where-Object { "$($_.InstanceName)".StartsWith($Pnp, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+        $v = $d.VendorSpecific
+        if (-not $v -or $v.Length -lt 377 -or (Test-TabelaNvmeRaid ([byte[]]$v))) { return $null }   # NVMe em RAID: tabela montada pelo driver, sem autoteste
+        $longo = if ($v[373] -eq 0xFF) { [int]$v[375] + 256 * [int]$v[376] } else { [int]$v[373] }
+        return @{ Codigo = ([int]$v[363] -shr 4); Restante = 10 * ([int]$v[363] -band 0x0F); Curto = [int]$v[372]; Longo = $longo }
+    } catch { return $null }
+}
+
+function Get-NotaSaudeHD {
+    # Nota de saúde do HD em % (no estilo do Hard Disk Sentinel; a conta é nossa e fica escrita no motivo).
+    # Começa em 100 e desconta por defeito. Setor pendente/incorrigível pesa mais que realocado: é dado que não lê agora.
+    param($Atributos, [string]$SaudeWin = '')
+    $bruto = @{}; $abaixo = @()
+    foreach ($a in $Atributos) {
+        $bruto[[int]$a.Id] = [double]$a.Bruto
+        if ($a.Limite -ne '' -and [int]$a.Limite -gt 0 -and [int]$a.Atual -le [int]$a.Limite) { $abaixo += $a.Nome }
+    }
+    $regras = @(
+        @{ Id = 5;   Peso = 1;   Max = 45; Nome = 'setores realocados' }
+        @{ Id = 197; Peso = 4;   Max = 60; Nome = 'setores pendentes' }
+        @{ Id = 198; Peso = 4;   Max = 60; Nome = 'setores incorrigíveis' }
+        @{ Id = 187; Peso = 2;   Max = 30; Nome = 'erros não corrigidos' }
+        @{ Id = 10;  Peso = 10;  Max = 30; Nome = 'falhas ao girar' }
+        @{ Id = 184; Peso = 5;   Max = 25; Nome = 'erros ponta a ponta' }
+        @{ Id = 196; Peso = 0.5; Max = 15; Nome = 'eventos de realocação' }
+    )
+    $nota = 100.0; $motivos = @()
+    foreach ($r in $regras) {
+        $v = $bruto[$r.Id]
+        if ($v -gt 0) {
+            # valor bruto absurdo (contador de fabricante, não quantidade) não pode zerar a nota sozinho
+            $desconto = [Math]::Min($r.Max, $r.Peso * [Math]::Min($v, 100000))
+            $nota -= $desconto; $motivos += ("{0:N0} {1} (-{2:N0})" -f $v, $r.Nome, $desconto)
+        }
+    }
+    if ($abaixo.Count) { $nota = [Math]::Min($nota, 10); $motivos += "abaixo do limite do fabricante: $($abaixo -join ', ')" }
+    if ($SaudeWin -eq 'Unhealthy') { $nota = [Math]::Min($nota, 10); $motivos += 'Windows marcou com defeito' }
+    elseif ($SaudeWin -eq 'Warning') { $nota = [Math]::Min($nota, 60); $motivos += 'Windows marcou com aviso' }
+    $nota = [int][Math]::Max(1, [Math]::Round($nota))
+    return @{ Nota = $nota; Motivo = $(if ($motivos.Count) { $motivos -join '; ' } else { 'nenhum defeito no SMART' }) }
+}
+
 function Get-SmartDisco {
     param([int]$Numero)
     $sb = New-Object System.Text.StringBuilder
@@ -3666,6 +3759,11 @@ function Get-SmartDisco {
             if ($id -eq 190 -and $tempSmart -ne 194 -and $raw -gt 0 -and $raw -lt 120) { $info.Temp = [int]$raw; $tempSmart = 190 }
         }
         if ($tempSmart) { L ("Temperatura agora (SMART {0}): {1} °C" -f $tempSmart, $info.Temp) }
+        if ($info.Tipo -eq 'HDD') {
+            $nh = Get-NotaSaudeHD -Atributos $atribs -SaudeWin $info.SaudeWin
+            $info.Nota = $nh.Nota; $info.NotaMotivo = $nh.Motivo
+            L ("Saúde estimada do HD: {0}%  ({1})" -f $nh.Nota, $nh.Motivo)
+        }
     } else {
         L "SMART detalhado não disponível para este disco (comum em NVMe e em HD por USB)."
         L "A saúde acima vem do próprio Windows."
@@ -3793,21 +3891,30 @@ function Show-TesteDisco {
         $amostra = New-Object System.Windows.Forms.Label
         $amostra.Location = New-Object System.Drawing.Point($lx, ($ly + 5)); $amostra.Size = New-Object System.Drawing.Size(10, 10); $amostra.BackColor = $corFaixa[$f]
         $nome = New-RotuloNeon -Texto $nomesFaixa[$f] -X ($lx + 16) -Y $ly -Largura 58 -Altura 20 -Tamanho 8.5 -Apagado
-        $qtd = New-RotuloNeon -Texto "0" -X ($lx + 74) -Y $ly -Largura 36 -Altura 20 -Tamanho 9 -Negrito
+        $qtd = New-RotuloNeon -Texto "0" -X ($lx + 72) -Y $ly -Largura 40 -Altura 20 -Tamanho 9 -Negrito
         $cartaoSup.Controls.AddRange(@($amostra, $nome, $qtd)); $legendas += $qtd
     }
     $chipSup = New-Object IdeiaInfo.Neon.Etiqueta
     $chipSup.Location = New-Object System.Drawing.Point(14, 408); $chipSup.Height = 26; $chipSup.Font = (New-Object System.Drawing.Font($defaultFontFamily, 9, [System.Drawing.FontStyle]::Bold))
     $chipSup.Visible = $false
-    $lblVeredito = New-RotuloNeon -Texto "" -X 14 -Y 440 -Largura 448 -Altura 46 -Tamanho 9
+    $lblVeredito = New-RotuloNeon -Texto "" -X 14 -Y 438 -Largura 448 -Altura 52 -Tamanho 9
     $cartaoSup.Controls.AddRange(@($chipSup, $lblVeredito))
 
     $btnCopiar = New-BotaoJanela -Texto "Copiar resultado" -X 16 -Y 568 -Largura 150 -Altura 34
     $btnFechar = New-BotaoJanela -Texto "Fechar" -X 886 -Y 568 -Largura 98 -Altura 34 -Fantasma
     $btnFechar.Add_Click({ param($s, $e) $s.FindForm().Close() })
-    $w.Controls.AddRange(@($lblDisco, $cmb, $cabecalho) + $cartoesInfo + @($cartaoAtrib, $cartaoSup, $btnCopiar, $btnFechar))
+    # Autoteste do próprio disco (SMART curto / estendido)
+    $btnAutoCurto = New-BotaoJanela -Texto "Autoteste curto" -X 176 -Y 568 -Largura 128 -Altura 34
+    $btnAutoLongo = New-BotaoJanela -Texto "Autoteste estendido" -X 310 -Y 568 -Largura 150 -Altura 34
+    $btnAutoParar = New-BotaoJanela -Texto "Parar" -X 466 -Y 568 -Largura 70 -Altura 34 -Fantasma
+    $btnAutoParar.Visible = $false
+    $lblAuto = New-RotuloNeon -Texto "" -X 544 -Y 568 -Largura 336 -Altura 36 -Tamanho 8.5 -Apagado
+    $ToolTip.SetToolTip($btnAutoCurto, "O próprio disco se testa por dentro (cerca de 2 min). Não apaga nada; o PC continua usável.")
+    $ToolTip.SetToolTip($btnAutoLongo, "O próprio disco lê a superfície inteira por dentro (de minutos a horas). Não apaga nada.")
+    $w.Controls.AddRange(@($lblDisco, $cmb, $cabecalho) + $cartoesInfo + @($cartaoAtrib, $cartaoSup, $btnCopiar, $btnAutoCurto, $btnAutoLongo, $btnAutoParar, $lblAuto, $btnFechar))
 
-    $estado = @{ Job = $null; Cont = (New-Object 'long[]' 7); Feitas = 0; Bytes = [double]0; Inicio = $null; Modo = ''; Disco = $null; Erro = ''; Smart = $null }
+    $estado = @{ Job = $null; Cont = (New-Object 'long[]' 7); Feitas = 0; Bytes = [double]0; Inicio = $null; Modo = ''; Disco = $null; Erro = ''; Smart = $null
+                 Celulas = @{}; Marcados = (New-Object System.Collections.ArrayList); AutoTeste = $null }
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 400
     $corStatus = { param([string]$st) switch ($st) { 'BOM' { $c.Verde } 'OK' { $c.Verde } 'ATENÇÃO' { $c.Ambar } 'RUIM' { $c.Vermelho } default { $c.Apagado } } }
@@ -3832,10 +3939,62 @@ function Show-TesteDisco {
             $valoresInfo[1].ForeColor = if ($t -gt 60) { $c.Vermelho } elseif ($t -gt 50) { $c.Ambar } else { $c.Texto }
         } else { $valoresInfo[1].Text = "—"; $valoresInfo[1].ForeColor = $c.Apagado }
     }
+    # ----- Autoteste SMART -----
+    $resultadoAuto = @{ 0 = @('BOM', 'PASSOU: o disco não encontrou nenhum erro.'); 1 = @('', 'Interrompido pelo computador.'); 2 = @('ATENÇÃO', 'Interrompido (reinício ou desligamento do disco).')
+                        3 = @('RUIM', 'FALHOU: o disco não conseguiu terminar o teste (erro grave).'); 4 = @('RUIM', 'FALHOU: erro elétrico.')
+                        5 = @('RUIM', 'FALHOU: erro mecânico (cabeça / motor).'); 6 = @('RUIM', 'FALHOU: erro de leitura na superfície.'); 7 = @('RUIM', 'FALHOU: dano físico (queda ou pancada).') }
+    $atualizarAuto = {
+        # Chamado a cada 3 s enquanto o autoteste roda (e uma vez ao escolher o disco)
+        $sm = $estado.Smart; if (-not $sm) { return }
+        $st = Get-StatusAutoTeste -Pnp $sm.Info.Pnp
+        $temSmart = ($st -ne $null) -and ($sm.Info.Bus -notin 'NVMe', 'USB')
+        $btnAutoCurto.Enabled = $temSmart; $btnAutoLongo.Enabled = $temSmart
+        if (-not $st) { $lblAuto.Text = $(if ($sm.Info.Bus -in 'NVMe', 'USB') { "Autoteste: disponível só para HD/SSD SATA." } else { "" }); $lblAuto.ForeColor = $c.Apagado; return }
+        $a = $estado.AutoTeste
+        if ($st.Codigo -eq 15) {
+            if (-not $a) { $estado.AutoTeste = @{ Inicio = Get-Date; Disco = $sm.Info.Modelo }; $a = $estado.AutoTeste }
+            $lblAuto.Text = "Autoteste rodando dentro do disco: falta cerca de $($st.Restante)%."; $lblAuto.ForeColor = $c.Ciano
+            $btnAutoParar.Visible = $true; $btnAutoCurto.Enabled = $false; $btnAutoLongo.Enabled = $false
+            return
+        }
+        if ($a -and ((Get-Date) - $a.Inicio).TotalSeconds -lt 10) { $lblAuto.Text = "Autoteste iniciando..."; $lblAuto.ForeColor = $c.Ciano; return }
+        $btnAutoParar.Visible = $false
+        $r = $resultadoAuto[[int]$st.Codigo]; if (-not $r) { $r = @('RUIM', "FALHOU (código $($st.Codigo)).") }
+        # sem teste nosso agora: código 0 também quer dizer "nunca rodou", então não dá para dizer "passou"
+        $lblAuto.Text = $(if ($a) { "Autoteste terminou: $($r[1])" } elseif ($st.Codigo -eq 0) { "Último autoteste do disco: sem erro (ou nunca rodou)." } else { "Último autoteste do disco: $($r[1])" })
+        if (-not $a -and $st.Codigo -eq 0) { $r = @('', '') }
+        $lblAuto.ForeColor = $(if ($r[0]) { & $corStatus $r[0] } else { $c.Apagado })
+        $ToolTip.SetToolTip($btnAutoLongo, "O próprio disco lê a superfície inteira por dentro: cerca de $($st.Longo) min. Não apaga nada.")
+        $ToolTip.SetToolTip($btnAutoCurto, "O próprio disco se testa por dentro: cerca de $($st.Curto) min. Não apaga nada.")
+        if ($a) { Add-Log "Autoteste SMART ($($a.Disco)): $($r[1])" -Type $(switch ($r[0]) { 'BOM' { 'Success' } 'RUIM' { 'Error' } default { 'Warning' } }); $estado.AutoTeste = $null }
+    }
+    $iniciarAuto = {
+        param([int]$sub)
+        $sm = $estado.Smart; $d = $discos[$cmb.SelectedIndex]
+        $st = Get-StatusAutoTeste -Pnp $sm.Info.Pnp
+        if ($sub -eq 2 -and $st) {
+            if (-not (Confirm-Acao "O autoteste estendido faz o próprio disco ler a superfície inteira por dentro.`nTempo previsto pelo fabricante: cerca de $($st.Longo) min.`n`nNão apaga nada e o PC continua usável (fica um pouco mais lento).`nSe fechar a janela, o disco continua e o resultado aparece quando abrir de novo.`n`nComeçar?" "Autoteste estendido")) { return }
+        }
+        $cod = Invoke-AutoTesteSmart -Numero $d.Number -Sub $sub
+        if ($cod -ne 0) { $lblAuto.Text = "Este disco/controladora não aceitou o autoteste (código $cod)."; $lblAuto.ForeColor = $c.Ambar; return }
+        $estado.AutoTeste = @{ Inicio = Get-Date; Disco = $sm.Info.Modelo }
+        $btnAutoCurto.Enabled = $false; $btnAutoLongo.Enabled = $false; $btnAutoParar.Visible = $true
+        $lblAuto.Text = "Autoteste iniciando..."; $lblAuto.ForeColor = $c.Ciano
+        Add-Log "Autoteste SMART $(if ($sub -eq 1) { 'curto' } else { 'estendido' }) iniciado (Disco $($d.Number))."
+    }
+    $btnAutoCurto.Add_Click({ & $iniciarAuto 1 })
+    $btnAutoLongo.Add_Click({ & $iniciarAuto 2 })
+    $btnAutoParar.Add_Click({
+        [void](Invoke-AutoTesteSmart -Numero $discos[$cmb.SelectedIndex].Number -Sub 0x7F)
+        $estado.AutoTeste = @{ Inicio = (Get-Date).AddSeconds(-20); Disco = $estado.Smart.Info.Modelo }
+        Add-Log "Autoteste SMART parado." -Type "Warning"
+    })
+
     # Temperatura ao vivo: relê a cada 3 segundos (SMART ou log do NVMe), sem esperar o contador do Windows
     $timerTemp = New-Object System.Windows.Forms.Timer
     $timerTemp.Interval = 3000
     $timerTemp.Add_Tick({
+        try { if ($estado.AutoTeste) { & $atualizarAuto } } catch {}
         try {
             $sm = $estado.Smart; if (-not $sm -or $cmb.SelectedIndex -lt 0) { return }
             $t = Get-TempAoVivo -Numero $discos[$cmb.SelectedIndex].Number -Bus $sm.Info.Bus -Pnp $sm.Info.Pnp
@@ -3857,10 +4016,15 @@ function Show-TesteDisco {
         else { $lblMotivos.Text = "Nenhum problema encontrado no SMART."; $lblMotivos.ForeColor = $c.Apagado }
         # cartõezinhos
         $hd = $inf.Tipo -eq 'HDD'
-        $cartoesInfo[0].Titulo = $(if ($hd) { 'Setores com defeito' } else { 'Vida restante' })
-        if ($hd) {
+        $cartoesInfo[0].Titulo = $(if ($hd) { 'Saúde do HD' } else { 'Vida restante' })
+        if ($hd -and $inf.Nota -ne $null) {
             $ruins = [long]0; foreach ($a in $sm.Atributos) { if ($a.Id -in 5, 197, 198) { $ruins += $a.Bruto } }
-            $valoresInfo[0].Text = "$ruins"; $valoresInfo[0].ForeColor = $(if ($ruins -gt 0) { $c.Ambar } else { $c.Verde }); $barraVida.Visible = $false
+            $cv = if ($inf.Nota -lt 60) { $c.Vermelho } elseif ($inf.Nota -lt 90) { $c.Ambar } else { $c.Verde }
+            $valoresInfo[0].Text = "$($inf.Nota)%"; $valoresInfo[0].ForeColor = $cv
+            $barraVida.Visible = $true; $barraVida.Valor = $inf.Nota; $barraVida.Cor = $cv; $barraVida.Cor2 = $cv
+            $ToolTip.SetToolTip($valoresInfo[0], "$ruins setores com defeito. Motivo da nota: $($inf.NotaMotivo)")
+        } elseif ($hd) {
+            $valoresInfo[0].Text = "—"; $valoresInfo[0].ForeColor = $c.Apagado; $barraVida.Visible = $false
         } elseif ($inf.Vida -ne $null) {
             $valoresInfo[0].Text = "$($inf.Vida)%"
             $cv = if ($inf.Vida -le 10) { $c.Vermelho } elseif ($inf.Vida -le 30) { $c.Ambar } else { $c.Verde }
@@ -3895,12 +4059,20 @@ function Show-TesteDisco {
         }
         $grade.ClearSelection()
     }
+    $piorDaCelula = { param($cc) if ($cc[6] -gt 0) { return 6 }; $m = 0; for ($f = 0; $f -lt 6; $f++) { if ($cc[$f] -gt 0) { $m = $f } }; return $m }
     $resumoSuperficie = {
         $erros = $estado.Cont[6]; $lentos = $estado.Cont[5]; $medios = $estado.Cont[4]
-        if ($erros -gt 0) { return @("RUIM", "$erros bad blocks (blocos que não conseguiu ler: setores defeituosos). Faça backup e troque o disco.") }
-        if ($lentos -gt 5) { return @("ATENÇÃO", "$lentos blocos muito lentos (> 500 ms). Sinal de setores fracos.") }
-        if ($lentos -gt 0 -or $medios -gt 10) { return @("OK", "Sem erros. Alguns blocos lentos ($lentos > 500 ms, $medios < 500 ms); pode ser uso do Windows no momento.") }
-        return @("BOM", "Nenhum erro de leitura e nenhum bloco lento.")
+        $fracos = @($estado.Marcados | Where-Object { $_.Faixa -ne 1 -and $_.Tent -gt 1 }).Count
+        $moment = @($estado.Marcados | Where-Object { $_.Momentaneo }).Count
+        $extra = ''
+        if ($fracos) { $extra += " $fracos setor(es) fraco(s) (só leram relendo)." }
+        if ($moment) { $extra += " $moment travada(s) momentânea(s) descartada(s) na releitura." }
+        if ($estado.Marcados.Count) { $extra += ' Lista (LBA) no Copiar resultado.' }
+        if ($erros -gt 0) { return @("RUIM", "$erros bad block(s): não leram nem relendo 3 vezes. Faça backup e troque o disco.$extra") }
+        if ($fracos -gt 0) { return @("ATENÇÃO", "Setores fracos encontrados: o disco está começando a falhar. Faça backup.$extra") }
+        if ($lentos -gt 5) { return @("ATENÇÃO", "$lentos blocos muito lentos (> 500 ms), confirmados na releitura. Sinal de setores fracos.$extra") }
+        if ($lentos -gt 0 -or $medios -gt 10) { return @("OK", "Sem erros. Alguns blocos lentos ($lentos > 500 ms, $medios < 500 ms).$extra") }
+        return @("BOM", "Nenhum erro de leitura e nenhum bloco lento.$extra")
     }
     $finalizar = {
         param([string]$motivo)
@@ -3934,14 +4106,30 @@ function Show-TesteDisco {
                 for ($f = 0; $f -lt 6; $f++) { $estado.Cont[$f] += [long]$vals[2 + $f] }
                 $estado.Cont[6] += [long]$vals[1]
                 $estado.Bytes += $vals[9]
-                $pior = if ($vals[1] -gt 0) { 6 } else { $m = 0; for ($f = 0; $f -lt 6; $f++) { if ($vals[2 + $f] -gt 0) { $m = $f } }; $m }
-                & $pintarCelula $i $corFaixa[$pior]
+                $cc = New-Object 'long[]' 7
+                for ($f = 0; $f -lt 6; $f++) { $cc[$f] = [long]$vals[2 + $f] }; $cc[6] = [long]$vals[1]
+                $estado.Celulas[$i] = $cc
+                & $pintarCelula $i $corFaixa[(& $piorDaCelula $cc)]
                 $estado.Feitas++
+            } elseif ($s.StartsWith('M|')) {
+                # bloco marcado: célula, posição (bytes), faixa (1 = bad block, 6/7 = lento), ms, tentativas
+                $p = $s.Split('|'); $inv = [System.Globalization.CultureInfo]::InvariantCulture
+                [void]$estado.Marcados.Add(@{ Celula = [int]$p[1]; Pos = [long][double]::Parse($p[2], $inv); Faixa = [int]$p[3]; Ms = [double]::Parse($p[4], $inv); Tent = [int]$p[5]; Momentaneo = $false })
+            } elseif ($s.StartsWith('P|')) {
+                $lblStatus.Text = "Conferindo de novo $($s.Substring(2)) bloco(s) lento(s) para separar travada momentânea de setor fraco..."
+            } elseif ($s.StartsWith('A|')) {
+                # releitura saiu rápida: era travada momentânea. Tira da faixa lenta e põe na faixa certa.
+                $p = $s.Split('|'); $i = [int]$p[1]; $fv = [int]$p[2] - 2; $pos = [long]$p[3]
+                $ms2 = [double]::Parse($p[4], [System.Globalization.CultureInfo]::InvariantCulture)
+                $fn = if ($ms2 -lt 5) { 0 } elseif ($ms2 -lt 20) { 1 } elseif ($ms2 -lt 50) { 2 } else { 3 }
+                $estado.Cont[$fv]--; $estado.Cont[$fn]++
+                $cc = $estado.Celulas[$i]; if ($cc) { $cc[$fv]--; $cc[$fn]++; & $pintarCelula $i $corFaixa[(& $piorDaCelula $cc)] }
+                foreach ($m in $estado.Marcados) { if ($m.Pos -eq $pos) { $m.Momentaneo = $true } }
             } elseif ($s.StartsWith('ERRO|')) { $estado.Erro = $s.Substring(5) }
         }
         $pic.Invalidate()
         $barra.Valor = [math]::Min($celulas, $estado.Feitas)
-        for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "$($estado.Cont[$f])" }
+        for ($f = 0; $f -lt 7; $f++) { $n = $estado.Cont[$f]; $legendas[$f].Text = $(if ($n -ge 1000000) { "{0:N1} mi" -f ($n / 1e6) } elseif ($n -ge 10000) { "{0:N0} mil" -f [math]::Floor($n / 1000) } else { "$n" }) }
         $seg = ((Get-Date) - $estado.Inicio).TotalSeconds
         if ($estado.Feitas -gt 0 -and $seg -gt 0) {
             $resta = [TimeSpan]::FromSeconds($seg * ($celulas - $estado.Feitas) / $estado.Feitas)
@@ -3977,26 +4165,36 @@ public static class LeitorDisco {
         UltimoErro = Marshal.GetLastWin32Error();
         return h;
     }
-    static double Ler(SafeFileHandle h, long pos, int n) {
+    public static double Ler(SafeFileHandle h, long pos, int n) {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         long novo; int lidos;
         if (!SetFilePointerEx(h, pos, out novo, 0)) return -1;
         if (!ReadFile(h, buffer, n, out lidos, IntPtr.Zero) || lidos != n) return -1;
         return sw.Elapsed.TotalMilliseconds;
     }
+    // Blocos marcados nesta faixa (lentos >= 150 ms, fracos e bad blocks): posição em bytes, faixa (6/7 = lento, 1 = erro), ms, tentativas
+    public static System.Collections.Generic.List<double[]> Marcados = new System.Collections.Generic.List<double[]>();
     // Lê uma faixa do disco. amostras = 0 lê tudo; > 0 lê só alguns blocos espalhados.
     // Devolve: 0 maior tempo, 1 erros, 2..7 faixas (<5, <20, <50, <150, <500, >=500 ms), 8 blocos, 9 bytes
     public static double[] LerFaixa(SafeFileHandle h, long inicio, long fim, int bloco, int amostras) {
         double[] r = new double[10];
+        Marcados.Clear();
         long total = (fim - inicio) / bloco; if (total < 1) total = 1;
         long passos = amostras > 0 ? Math.Min((long)amostras, total) : total;
         for (long i = 0; i < passos; i++) {
             long idx = amostras > 0 ? (i * total / passos) : i;
-            double ms = Ler(h, inicio + idx * bloco, bloco);
-            if (ms < 0) { r[1]++; continue; }
+            long pos = inicio + idx * bloco;
+            double ms = Ler(h, pos, bloco);
+            int tentativas = 1;
+            // erro de leitura: tenta mais 2 vezes (o cache do disco não tem esse dado, então a releitura é de verdade).
+            // Se ler numa das tentativas, é setor FRACO (conta como bloco > 500 ms), não bad block.
+            while (ms < 0 && tentativas < 3) { tentativas++; ms = Ler(h, pos, bloco); }
+            if (ms < 0) { r[1]++; Marcados.Add(new double[] { pos, 1, -1, tentativas }); continue; }
+            if (tentativas > 1) ms = Math.Max(ms, 500);
             if (ms > r[0]) r[0] = ms;
             int f = ms < 5 ? 2 : ms < 20 ? 3 : ms < 50 ? 4 : ms < 150 ? 5 : ms < 500 ? 6 : 7;
             r[f]++; r[8]++; r[9] += bloco;
+            if (f >= 6) Marcados.Add(new double[] { pos, f, ms, tentativas });
         }
         return r;
     }
@@ -4009,11 +4207,28 @@ public static class LeitorDisco {
             $porCelula = [long]([math]::Floor($tamanho / $celulas / $bloco)) * $bloco
             $ultimo = [long]([math]::Floor($tamanho / $bloco)) * $bloco
             $amostras = if ($modo -eq 'rápido') { 8 } else { 0 }
+            $lentos = New-Object System.Collections.ArrayList
             for ($i = 0; $i -lt $celulas; $i++) {
                 $ini = $i * $porCelula
                 $fim = if ($i -eq $celulas - 1) { $ultimo } else { $ini + $porCelula }
                 $r = [LeitorDisco]::LerFaixa($h, $ini, $fim, $bloco, $amostras)
                 "C|$i|" + ($r -join '|')
+                foreach ($m in [LeitorDisco]::Marcados) {
+                    "M|$i|" + (($m | ForEach-Object { $_.ToString([System.Globalization.CultureInfo]::InvariantCulture) }) -join '|')
+                    if ($m[1] -ge 6 -and $m[3] -eq 1) { [void]$lentos.Add(@($i, [long]$m[0], [int]$m[1])) }
+                }
+            }
+            # Segunda passada: relê os blocos lentos no fim. A essa altura o cache do próprio disco já foi trocado
+            # por outras leituras, então a releitura é de verdade. Se agora sair rápido, foi travada momentânea (Windows/uso).
+            # Os últimos 512 MB lidos ficam de fora (ainda podem estar no cache do disco).
+            if ($lentos.Count) {
+                "P|$($lentos.Count)"
+                $limite = $ultimo - 512MB
+                foreach ($x in @($lentos | Select-Object -First 3000)) {
+                    if ($x[1] -ge $limite) { continue }
+                    $ms2 = [LeitorDisco]::Ler($h, $x[1], $bloco)
+                    if ($ms2 -ge 0 -and $ms2 -lt 150) { "A|$($x[0])|$($x[2])|$($x[1])|" + $ms2.ToString([System.Globalization.CultureInfo]::InvariantCulture) }
+                }
             }
         } finally { $h.Close() }
     }
@@ -4029,6 +4244,7 @@ public static class LeitorDisco {
             if (-not (Confirm-Acao "O teste completo lê o disco inteiro ($('{0:N0}' -f ($d.Size / 1GB)) GB).`nEstimativa: $est (depende do disco e da conexão).`nNão grava nada no disco.`n`nComeçar?" "Teste completo")) { return }
         }
         $estado.Cont = New-Object 'long[]' 7; $estado.Feitas = 0; $estado.Bytes = [double]0; $estado.Erro = ''
+        $estado.Celulas = @{}; $estado.Marcados = New-Object System.Collections.ArrayList
         $estado.Modo = $modo; $estado.Disco = $d.Number; $estado.Inicio = Get-Date
         & $limparGrade
         $barra.Valor = 0; $lblVeredito.Text = ""; $chipSup.Visible = $false; $lblStatus.Text = "Iniciando o teste $modo do Disco $($d.Number)..."
@@ -4044,11 +4260,22 @@ public static class LeitorDisco {
     $btnParar.Add_Click({ if ($estado.Job) { Stop-Job $estado.Job -ErrorAction SilentlyContinue } })
     $btnCopiar.Add_Click({
         $sm = $estado.Smart
-        $t = "TESTE DE DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`nSaúde (SMART): $($sm.Status)" + $(if ($sm.Motivos.Count) { " - " + ($sm.Motivos -join ', ') } else { '' }) + "`r`n`r`n$($sm.Texto)`r`n"
-        if ($chipSup.Visible) { $t += "`r`n$($chipSup.Text) - $($lblVeredito.Text)`r`n" + ((0..6 | ForEach-Object { "$($nomesFaixa[$_]): $($legendas[$_].Text)" }) -join '  |  ') + "`r`n" }
+        $t = "TESTE DE DISCO - $env:COMPUTERNAME - $(Get-Date -Format 'dd/MM/yyyy HH:mm')`r`n$($cmb.Text)`r`nSaúde (SMART): $($sm.Status)" + $(if ($sm.Motivos.Count) { " - " + ($sm.Motivos -join ', ') } else { '' }) + "`r`n`r`n$($sm.Texto)`r`n" + $(if ($lblAuto.Text) { "$($lblAuto.Text)`r`n" } else { '' })
+        if ($chipSup.Visible) {
+            $t += "`r`n$($chipSup.Text) - $($lblVeredito.Text)`r`n" + ((0..6 | ForEach-Object { "$($nomesFaixa[$_]): $($estado.Cont[$_])" }) -join '  |  ') + "`r`n"
+            $lista = @($estado.Marcados | Where-Object { -not $_.Momentaneo })
+            if ($lista.Count) {
+                $t += "`r`nBLOCOS COM PROBLEMA (LBA = setor de 512 bytes; cada bloco tem 256 setores)`r`n"
+                foreach ($m in @($lista | Select-Object -First 300)) {
+                    $tipo = if ($m.Faixa -eq 1) { 'BAD BLOCK (não leu em 3 tentativas)' } elseif ($m.Tent -gt 1) { "FRACO (leu na tentativa $($m.Tent))" } else { "LENTO ({0:N0} ms)" -f $m.Ms }
+                    $t += ("  LBA {0,14:N0}  -  {1}`r`n" -f [long]($m.Pos / 512), $tipo)
+                }
+                if ($lista.Count -gt 300) { $t += "  ... e mais $($lista.Count - 300)`r`n" }
+            }
+        }
         [System.Windows.Forms.Clipboard]::SetText($t); Add-Log "Resultado do teste de disco copiado." -Type "Success"
     })
-    $cmb.Add_SelectedIndexChanged({ & $mostrarSmart; & $limparGrade; $lblVeredito.Text = ""; $chipSup.Visible = $false; $barra.Valor = 0; for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "0" } })
+    $cmb.Add_SelectedIndexChanged({ $estado.AutoTeste = $null; $btnAutoParar.Visible = $false; & $mostrarSmart; try { & $atualizarAuto } catch {}; & $limparGrade; $lblVeredito.Text = ""; $chipSup.Visible = $false; $barra.Valor = 0; for ($f = 0; $f -lt 7; $f++) { $legendas[$f].Text = "0" } })
     $w.Add_FormClosing({
         param($s, $e)
         if ($estado.Job) {
