@@ -4179,17 +4179,22 @@ function Show-TesteDisco {
         $d = $discos[$cmb.SelectedIndex]; $sm = $estado.Smart
         $st = Get-StatusAutoTeste -Pnp $sm.Info.Pnp
         $sata = $st -and $sm.Info.Bus -notin 'NVMe', 'USB'
-        $mbs = if ("$($fisicos["$($d.Number)"].MediaType)" -eq 'SSD') { 400 } else { 100 }
+        $ssd = "$($fisicos["$($d.Number)"].MediaType)" -eq 'SSD'
+        $mbs = if ($ssd) { 400 } else { 100 }
         $minSup = $d.Size / ($mbs * 1MB) / 60
-        $fila = if ($sata) { @('verificação', 'leitura', 'auto') } else { @('leitura') }
-        $minTotal = $minSup * $(if ($sata) { 2 } else { 1 }) + $(if ($sata) { $st.Longo } else { 0 })
+        # Em SSD a verificação é até 10x mais lenta que a leitura (o controlador confere setor por setor sem acelerar)
+        # e a leitura já passa pela mesma memória: fica de fora do diagnóstico.
+        $verif = $sata -and -not $ssd
+        $fila = @(); if ($verif) { $fila += 'verificação' }; $fila += 'leitura'; if ($sata) { $fila += 'auto' }
+        $minTotal = $minSup * $(if ($verif) { 2 } else { 1 }) + $(if ($sata) { $st.Longo } else { 0 })
         $tempo = if ($minTotal -ge 60) { "cerca de {0:N1} horas" -f ($minTotal / 60) } else { "cerca de {0:N0} minutos" -f [math]::Max(1, $minTotal) }
         $passos = @('1. Análise do SMART e nota de saúde (na hora)')
         $n = 2
-        if ($sata) { $passos += "$n. Verificação completa: o disco confere cada setor por dentro"; $n++ }
+        if ($verif) { $passos += "$n. Verificação completa: o disco confere cada setor por dentro"; $n++ }
         $passos += "$n. Leitura completa: o Windows lê o disco inteiro (testa também cabo e porta)"; $n++
         if ($sata) { $passos += "$n. Autodiagnóstico: a controladora do disco se testa (~$($st.Longo) min)" }
         else { $passos += '(Verificação e autodiagnóstico não estão disponíveis neste disco: NVMe/USB/RAID.)' }
+        if ($sata -and $ssd) { $passos += '(Verificação fica de fora em SSD: a leitura já cobre a mesma memória e é até 10x mais rápida.)' }
         if (-not (Confirm-Acao "DIAGNÓSTICO COMPLETO do Disco $($d.Number) ($('{0:N0}' -f ($d.Size / 1GB)) GB)`n`nFaz todos os testes disponíveis, um depois do outro:`n$($passos -join "`n")`n`nTempo estimado: $tempo (depende do disco e da conexão).`nNenhum teste grava no disco. No fim sai um veredito único para o laudo.`n`nComeçar?" "Diagnóstico completo")) { return }
         $estado.Diag = @{ Fila = (New-Object System.Collections.ArrayList); Resultados = @{}; Atual = ''; Cancelado = $false; Inicio = (Get-Date); Numero = 0; Total = $fila.Count }
         foreach ($e in $fila) { [void]$estado.Diag.Fila.Add($e) }
@@ -4382,10 +4387,11 @@ public static class LeitorDisco {
         $d = $discos[$cmb.SelectedIndex]
         if (-not $direto) {
             $tipo = "$($fisicos["$($d.Number)"].MediaType)"
-            $mbs = if ($tipo -eq 'SSD') { 400 } else { 100 }
+            $mbs = if ($tipo -eq 'SSD') { $(if ($modo -eq 'verificação') { 40 } else { 400 }) } else { 100 }
             $h = $d.Size / ($mbs * 1MB) / 3600
             $est = if ($h -ge 1) { "cerca de {0:N1} horas" -f $h } else { "cerca de {0:N0} minutos" -f [math]::Max(1, $h * 60) }
             $como = if ($modo -eq 'verificação') { "A verificação completa faz o próprio disco conferir cada setor por dentro ($('{0:N0}' -f ($d.Size / 1GB)) GB), sem mandar os dados pelo cabo." } else { "A leitura completa lê o disco inteiro pelo Windows ($('{0:N0}' -f ($d.Size / 1GB)) GB), bloco por bloco." }
+            if ($modo -eq 'verificação' -and $tipo -eq 'SSD') { $como += "`n`nATENÇÃO: em SSD a verificação é até 10x mais lenta que a leitura (o SSD confere setor por setor sem acelerar). Para SSD, a Leitura completa acha os mesmos problemas bem mais rápido." }
             if (-not (Confirm-Acao "$como`nEstimativa: $est (depende do disco e da conexão).`nNão grava nada no disco.`n`nComeçar?" "$($nomesEtapa[$modo]) completa")) { return }
         }
         $estado.SemVerify = $null; $estado.UltimoDiag = $(if ($estado.Diag) { $null } else { $estado.UltimoDiag })
